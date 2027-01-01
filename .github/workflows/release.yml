@@ -1,0 +1,30 @@
+# Push a tag like v1.2.1 and GitHub builds the installer and publishes the release for you.
+name: Release
+on:
+  push:
+    tags: ["v*"]
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Set the app version from the tag
+        shell: pwsh
+        run: |
+          $v = "${{ github.ref_name }}".TrimStart("v")
+          (Get-Content cclips_app/core.py) -replace '^VERSION = ".*"', "VERSION = `"$v`"" | Set-Content cclips_app/core.py
+      - name: Install Inno Setup
+        run: choco install innosetup -y --no-progress
+      - name: Build the installer
+        shell: cmd
+        run: make_installer.bat
+      - name: Publish the release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/cclips-setup-*.exe
+          generate_release_notes: true

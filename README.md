@@ -1,0 +1,82 @@
+# cclips
+
+Replay-buffer clipping, a built-in editor, a target-size compressor and one-click share links, all on top of ffmpeg.
+
+## What's new in 1.2.0
+- **One key for clip and record:** turn on "one-key" in Settings > Hotkeys. Tap = save a clip, hold = start/stop recording.
+- **Logo pop-up** in a screen corner for 1 second when a clip is saved (off switch in Settings > Behaviour). It shows over borderless/windowed games, not over true exclusive fullscreen.
+- **Everything is a switch, slider or dropdown.** No typed numbers or device names.
+- **Audio devices:** every recording device and every playback device (speakers, headset) is listed. Picking a playback device records exactly what it plays (needs `pyaudiowpatch`, installed by run.bat). Stereo Mix and virtual cables still work.
+- **Click a clip to watch it** full size with nothing over the picture. Edit button bottom right (or press E).
+- **Editor lanes:** video filmstrip plus one lane per audio track. Click a block, press S (or the scissors) to split, Delete to remove: deleted audio is silent in the export. Ctrl+Z undoes. Loudness up to 400% on export. Save as a new clip or replace the original (backup kept).
+- **Smoothness:** recording uses your graphics card (NVENC/AMF/QuickSync) automatically when one works, at normal CPU priority. Settings > Performance.
+- **Update everything in the app:** app update (installer or zip) and ffmpeg, Settings > Updates and ffmpeg.
+- Window opens maximized (or fullscreen/normal, your choice).
+
+## Run it (Windows 10/11)
+1. Install Python 3.10+ from python.org (tick "Add to PATH").
+2. Double-click `run.bat`. First launch installs the packages, then opens cclips.
+3. cclips offers to download ffmpeg the first time (or drop `ffmpeg.exe` + `ffprobe.exe` into an `ffmpeg` folder next to it).
+4. Want a single `.exe`? Run `build.bat` (output: `dist\cclips\cclips.exe`).
+5. Want a real installer? Install Inno Setup 6, then run `make_installer.bat` (output: `dist\cclips-setup-<version>.exe`). Put `ffmpeg.exe` + `ffprobe.exe` in an `ffmpeg` folder first to bundle them.
+
+## First-time setup (2 minutes)
+- **Settings > Audio**: pick *Desktop audio* and *Microphone*, or press Auto-detect.
+  Desktop audio needs a loopback device. Easiest: Windows Sound settings > Recording > right-click > Show disabled devices > enable **Stereo Mix**.
+  No Stereo Mix on your PC? Install *virtual-audio-capturer* or *VB-Cable* and pick it. They are recorded as two tracks, so you balance them in the editor.
+- **Settings > Capture**: *Whole display* + *Desktop Duplication* records fullscreen and borderless games. *Single game window* records one window only.
+  Use NVENC / AMF / QuickSync to keep games smooth. If a GPU encoder or capture method fails, auto-fix switches to a working one.
+- **Settings > Storage** sets where clips go. **Settings > Behaviour** has "start the replay buffer when cclips opens" and "start with Windows".
+- Hotkeys (changeable): **F9** saves the last N seconds, **F10** starts/stops a full recording, **F11** takes a screenshot.
+
+## Pages
+| Page | What it does |
+|---|---|
+| Home | One-click tiles: start/stop instant replay, save replay, record, screenshot, new edit, open project, compress, open folder. Shows recent clips, running jobs, recent exports and projects. |
+| Clips | Thumbnails of clips and recordings (mp4/mkv/webm). Edit, **Show in folder**, **Copy clip** (copies the file itself), Copy path, **Share link**, Delete. |
+| Editor | Split (S), delete segment (Del), drag edges to trim, I/O, frame step, zoom, **undo/redo** (Ctrl+Z / Ctrl+Y), **markers** (M, `[` and `]` to jump), **J/K/L** scrub and play (L again = 2x, 4x, 8x). **Layers**: text, pictures/stickers (any PNG) and GIFs with start/end times. Per-track volume, mute and ms offset. **Projects** (`.cclips`, Ctrl+S / Ctrl+O) with autosave backups every minute. Exports run in the Queue. |
+| Compressor | Drop files in, pick a preset (Balanced, High quality, Small file HEVC, Share under 8/10/25/50 MB) or go custom: target file size, constant quality or target bitrate. H.264, HEVC, AV1 or VP9, software or GPU encoder, MP4/MKV/WebM, audio mixed, kept as tracks or removed. |
+| Queue | Every export and compression. Limits on how many run at once (Settings > Performance), cancel, show in folder, history. Heavy jobs wait while you are recording. |
+| Share | Uploads to a free host and copies a link anyone can open in a browser. Mixes audio and shrinks to the host's limit first. |
+| Overlays | Keyboard, mouse and controller overlays, input history and configurable combos. |
+| Errors | Clip health scan + **auto-fix**, and the event log. |
+| Settings | Categories with a search box: Behaviour, Capture (H.264/HEVC, quality or bitrate, MP4/MKV, buffer segment length), Audio (devices and volumes), Hotkeys (clip F9, record F10, screenshot F11), Storage (folders, file name template, free-space guard, cache and clean-up), Performance, Appearance, Updates and ffmpeg. |
+
+**File names** use a template, default `{game} {date} {time} {kind}`. `{game}` is the window that was in front when you saved.
+**Screenshots** (F11 or the Home tile) go to `Screenshots` inside your clips folder; optionally pick an area and copy to the clipboard.
+**Disk guard**: the replay buffer stops writing when free space drops under your limit. Clips are never deleted automatically.
+
+## Audio bitrate guide (also inside the app)
+| kbps | Use it for |
+|---|---|
+| 64 | Voice only / squeezing under a strict size limit |
+| 96 | Small clips, fine for normal game audio |
+| **128** | **Recommended for sharing / exporting** |
+| **160** | **Recommended for recording** (default) |
+| 192 | Music-heavy clips |
+| 256 / 320 | No audible gain for clips in AAC, wastes size |
+Bitrate is per track. "Auto" in the editor picks 128 and only drops to 96/64 when the size budget is tight.
+
+## Auto-fix
+Checks: damaged/truncated files, index at the end of the file, non-H.264 video, wrong pixel format, non-AAC audio, audio/video start offset, decode errors, and multiple audio tracks (Discord and browsers only play the first).
+Repairs are verified before they replace the original; originals go to a hidden `.cclips_backup` folder. New clips are checked and repaired automatically (switch off on the Errors page). Recorder problems (missing audio device, GPU encoder or capture method failing) are repaired by falling back and are logged in the Event log.
+
+## Overlays
+A transparent click-through window on top of your game, so it is recorded with **Whole display** capture. It is not recorded with *Single game window* capture, nor in true exclusive fullscreen; use borderless fullscreen for those games.
+Controller support is Xbox-compatible (XInput). PlayStation/Switch pads work through Steam Input or DS4Windows.
+Combos: name + comma-separated sequence + time window, e.g. `DOWN,RIGHT,A` or `LMB,LMB,RMB`. `CTRL+C` is a chord. Arrows and D-pad share tokens.
+
+## Updates
+The refresh-circle button (top right) checks for updates on launch and every 6 h, spins while checking, and turns **green** with "Update available" when a newer version exists. Click it to open the download.
+Set the source in Settings > Updates: a GitHub `owner/repo` (uses the latest Release tag, e.g. `v1.2.0`) or a URL to a `version.json`:
+`{"version": "1.2.0", "url": "https://example.com/cclips-1.2.0.zip", "notes": "What changed"}`
+
+## Sharing and privacy
+Links are public to anyone who has them and cannot be deleted from cclips. Hosts are free third-party services (Litterbox: temporary, up to 1 GB; Catbox: permanent, up to 200 MB). Don't share clips showing private info. You are asked to confirm before the first upload.
+
+## Files
+Settings, logs, thumbnails: `%APPDATA%\cclips`. Clips: `Videos\cclips` unless changed. `python selftest.py` runs a headless engine test with synthetic video.
+
+## Publishing updates automatically (GitHub Actions)
+Push a tag and GitHub builds the installer and makes the release:
+`git tag v1.2.1` then `git push origin v1.2.1`. The workflow is in `.github/workflows/release.yml`.

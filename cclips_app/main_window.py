@@ -1,0 +1,856 @@
+"""Main window: sidebar navigation, recorder controls, tray, hotkeys, updates."""
+from __future__ import annotations
+
+import sys
+import time
+import webbrowser
+from pathlib import Path
+
+from PySide6.QtCore import QLockFile, QObject, Qt, QTimer, Signal
+from PySide6.QtGui import QAction, QColor, QFont, QGuiApplication, QIcon, QKeySequence, QPainter, QPixmap, QShortcut
+from PySide6.QtWidgets import (QApplication, QButtonGroup, QComboBox, QFileDialog, QFrame, QHBoxLayout, QLabel,
+                               QMainWindow, QMenu, QMessageBox, QProgressDialog, QPushButton, QStackedWidget,
+                               QSystemTrayIcon, QVBoxLayout, QWidget)
+
+from . import core, theme, updater
+from . import export as export_mod
+from .hotkeys import HotkeyManager
+from .popup import ClipPopup
+from .core import Settings
+from .overlay import InputHub, OverlayWindow
+from .page_clips import ClipsPage
+from .page_compress import CompressPage
+from .page_editor import EditorPage
+from .page_viewer import ViewerPage
+from .page_errors import ErrorsPage
+from .page_home import HomePage
+from .page_overlay import OverlayPage
+from .page_queue import QueuePage
+from .page_settings import SettingsPage
+from .page_share import SharePage
+from .recorder import RecorderError, ReplayBuffer
+from . import screenshot
+from .ui_common import Ctx, RefreshButton, Toast, button, fade_in
+
+
+def make_icon(accent: str) -> QIcon:
+    art = core.asset("cclips.png")
+    if art.exists():
+        return QIcon(str(art))
+    pm = QPixmap(128, 128)
+    pm.fill(Qt.transparent)
+    p = QPainter(pm)
+    p.setRenderHint(QPainter.Antialiasing)
+    p.setBrush(QColor(accent))
+    p.setPen(Qt.NoPen)
+    p.drawRoundedRect(8, 8, 112, 112, 28, 28)
+    f = QFont("Segoe UI")
+    f.setPixelSize(78)
+    f.setBold(True)
+    p.setFont(f)
+    p.setPen(QColor(theme.current.get("on_accent", "#ffffff")))
+    p.drawText(pm.rect(), Qt.AlignCenter, "C")
+    p.end()
+    return QIcon(pm)
+
+
+class Bridge(QObject):
+    clip = Signal()
+    record = Signal()
+    shot = Signal()
+
+
+NAV = [("home", "Home"), ("clips", "Clips"), ("editor", "Editor"), ("compress", "Compressor"), ("queue", "Queue"),
+       ("share", "Share"), ("overlay", "Overlays"), ("errors", "Errors"), ("settings", "Settings")]
+
+
+class MainWindow(QMainWindow):
+    def __init__(self, settings: Settings, tools):
+        super().__init__()
+        self.ctx = Ctx(settings, tools)
+        ctx = self.ctx
+        self.setWindowTitle("cclips")
+        self.resize(1320, 820)
+        self.setMinimumSize(1040, 680)
+        self.update_info = None
+        self.really_quit = False
+        self.last_died_fix = 0.0
+        self.bridge = Bridge()
+        self.hotkeys = HotkeyManager(self.bridge)
+        self.popup = ClipPopup()
+        self.hub = InputHub()
+        self.overlay = OverlayWindow(self.hub)
+        theme.set_current(theme.resolve(settings["theme"], settings["accent"]))
+
+        root = QWidget()
+        root.setObjectName("root")
+        self.setCentralWidget(root)
+        h = QHBoxLayout(root)
+        h.setContentsMargins(0, 0, 0, 0)
+        h.setSpacing(0)
+
+        # ---------------- nav rail
+        nav = QWidget()
+        nav.setObjectName("nav")
+        nav.setFixedWidth(232)
+        nl = QVBoxLayout(nav)
+        nl.setContentsMargins(16, 18, 16, 16)
+        nl.setSpacing(4)
+        brand_row = QHBoxLayout()
+        logo = QLabel()
+        art = core.asset("cclips.png")
+        if art.exists():
+            logo.setPixmap(QPixmap(str(art)).scaled(34, 34, Qt.KeepAspectRatio, Qt.SmoothTransformation))
+            brand_row.addWidget(logo)
+        brand = QLabel("cclips")
+        brand.setObjectName("brand")
+        brand_row.addWidget(brand)
+        brand_row.addStretch(1)
+        nl.addLayout(brand_row)
+        sub = QLabel("Clip, edit, compress, share")
+        sub.setProperty("muted", True)
+        nl.addWidget(sub)
+        nl.addSpacing(16)
+        self.group = QButtonGroup(self)
+        self.group.setExclusive(True)
+        self.nav_btns: dict[str, QPushButton] = {}
+        for key, label in NAV:
+            b = QPushButton(label)
+            b.setProperty("kind", "nav")
+            b.setCheckable(True)
+            b.setCursor(Qt.PointingHandCursor)
+            b.clicked.connect(lambda _=False, k=key: self.goto(k))
+            self.group.addButton(b)
+            self.nav_btns[key] = b
+            nl.addWidget(b)
+        nl.addStretch(1)
+
+        st = QFrame()
+        st.setObjectName("card")
+        sl = QVBoxLayout(st)
+        sl.setContentsMargins(14, 12, 14, 14)
+        sl.setSpacing(8)
+        self.status = QLabel("Replay buffer off")
+        self.status.setObjectName("h2")
+        self.status_sub = QLabel("")
+        self.status_sub.setProperty("muted", True)
+        self.status_sub.setWordWrap(True)
+        sl.addWidget(self.status)
+        sl.addWidget(self.status_sub)
+        self.buf_btn = button("Start replay buffer", "primary", self.toggle_buffer)
+        self.save_btn = button("Save clip", None, self.save_clip)
+        self.rec_btn = button("Start recording", None, self.toggle_record)
+        for b in (self.buf_btn, self.save_btn, self.rec_btn):
+            sl.addWidget(b)
+        nl.addWidget(st)
+        self.ver = QLabel(f"v{core.VERSION}")
+        self.ver.setProperty("muted", True)
+        nl.addWidget(self.ver)
+        h.addWidget(nav)
+
+        # ---------------- main column
+        col = QVBoxLayout()
+        col.setContentsMargins(26, 20, 26, 20)
+        col.setSpacing(14)
+        top = QHBoxLayout()
+        self.title = QLabel("Home")
+        self.title.setObjectName("title")
+        top.addWidget(self.title)
+        top.addStretch(1)
+        self.upd_lbl = QLabel("")
+        self.upd_lbl.setStyleSheet(f"color:{theme.GOOD}; font-weight:700;")
+        self.upd_lbl.hide()
+        top.addWidget(self.upd_lbl)
+        self.refresh_btn = RefreshButton()
+        self.refresh_btn.setToolTip("Check for updates")
+        self.refresh_btn.clicked.connect(self.update_clicked)
+        top.addWidget(self.refresh_btn)
+        top.addSpacing(8)
+        top.addWidget(QLabel("Theme"))
+        self.theme_cb = QComboBox()
+        self.theme_cb.addItems(list(theme.THEMES))
+        self.theme_cb.setCurrentText(settings["theme"])
+        self.theme_cb.activated.connect(lambda: self._set_theme(self.theme_cb.currentText()))
+        top.addWidget(self.theme_cb)
+        col.addLayout(top)
+        self.stack = QStackedWidget()
+        col.addWidget(self.stack, 1)
+        h.addLayout(col, 1)
+
+        # ---------------- pages
+        self.pages = dict(home=HomePage(ctx), clips=ClipsPage(ctx), editor=EditorPage(ctx), compress=CompressPage(ctx),
+                          queue=QueuePage(ctx), share=SharePage(ctx), overlay=OverlayPage(ctx), errors=ErrorsPage(ctx),
+                          settings=SettingsPage(ctx), viewer=ViewerPage(ctx))
+        for k in self.pages:
+            self.stack.addWidget(self.pages[k])
+        self.toast = Toast(root)
+
+        # ---------------- tray
+        self.tray = QSystemTrayIcon(self)
+        self.tray.setToolTip("cclips")
+        menu = QMenu()
+        menu.addAction("Open cclips", self.show_normal)
+        menu.addAction("Save clip", self.save_clip)
+        menu.addAction("Start / stop recording", self.toggle_record)
+        menu.addSeparator()
+        menu.addAction("Quit", self.quit_app)
+        self.tray.setContextMenu(menu)
+        self.tray.activated.connect(lambda r: self.show_normal() if r == QSystemTrayIcon.Trigger else None)
+        self.tray.messageClicked.connect(self.show_normal)
+        if QSystemTrayIcon.isSystemTrayAvailable():
+            self.tray.show()
+
+        # ---------------- wiring
+        ctx.toastRequested.connect(self.toast.show_msg)
+        ctx.themeChanged.connect(self.apply_theme)
+        ctx.settingsChanged.connect(self.apply_settings)
+        ctx.editClip.connect(self.open_in_editor)
+        ctx.watchClip.connect(self.watch_clip)
+        ctx.shareClip.connect(self.open_in_share)
+        ctx.gotoPage.connect(self._pseudo)
+        ctx.action.connect(self._action)
+        ctx.openProject.connect(self.open_project)
+        ctx.jobs.changed.connect(self.update_queue_badge)
+        self.bridge.shot.connect(self.screenshot)
+        for n, (k, _) in enumerate(NAV[:9]):
+            sc = QShortcut(QKeySequence(f"Ctrl+{n + 1}"), self)
+            sc.activated.connect(lambda k=k: self.goto(k))
+        ctx.overlayChanged.connect(lambda prev: self.overlay.apply(settings["overlay"], prev))
+        ctx.issuesChanged.connect(self.update_badge)
+        ctx.eventsChanged.connect(self.update_badge)
+        self.bridge.clip.connect(self.save_clip)
+        self.bridge.record.connect(self.toggle_record)
+        self.tick = QTimer(self)
+        self.tick.timeout.connect(self._tick)
+        self.tick.start(1000)
+        self.upd_timer = QTimer(self)
+        self.upd_timer.timeout.connect(lambda: self.check_updates(False))
+        self.upd_timer.start(6 * 3600 * 1000)
+
+        self.apply_theme()
+        self.goto("home")
+        self.overlay.apply(settings["overlay"])
+        self._register_hotkeys()
+        self._apply_priorities()
+        self._refresh_status()
+        QTimer.singleShot(400, self._startup)
+
+    # ------------------------------------------------------------------ startup
+    def _startup(self):
+        if not self.ctx.tools:
+            self.ask_ffmpeg()
+        else:
+            self._after_tools()
+        QTimer.singleShot(4000, lambda: self.check_updates(False))
+
+    def _housekeeping(self):
+        """Apply the cache limit and the cache clean-up rule."""
+        s = self.ctx.settings
+        cache = core.data_dir() / "thumbs"
+        try:
+            if s["cleanup_cache"] != "never":
+                core.clean_old_files(cache, int(s["cleanup_cache"]))
+            limit = float(s["cache_limit_gb"]) * 1024 ** 3
+            size, _ = core.dir_size(cache)
+            if size > limit:
+                files = sorted((f for f in cache.rglob("*") if f.is_file()), key=lambda f: f.stat().st_mtime)
+                for f in files:
+                    size -= f.stat().st_size
+                    f.unlink()
+                    if size <= limit * 0.8:
+                        break
+        except OSError:
+            pass
+
+    def _after_tools(self):
+        s = self.ctx.settings
+        self._housekeeping()
+        if s["start_buffer_on_launch"]:
+            self.start_buffer()
+        self.pages["clips"].refresh()
+
+    def ask_ffmpeg(self):
+        box = QMessageBox(self)
+        box.setWindowTitle("ffmpeg needed")
+        box.setText("cclips uses ffmpeg to record, edit and compress video, and it was not found on this computer.")
+        dl = box.addButton("Download ffmpeg" if core.IS_WIN else "OK", QMessageBox.AcceptRole)
+        folder = box.addButton("I have it, choose folder", QMessageBox.ActionRole)
+        box.addButton("Later", QMessageBox.RejectRole)
+        box.exec()
+        if box.clickedButton() == dl and core.IS_WIN:
+            self.download_ffmpeg()
+        elif box.clickedButton() == folder:
+            self.pages["settings"].pick_ffmpeg()
+
+    def download_ffmpeg(self):
+        self._restart_buf = bool(self.rb) and not self.rb.recording
+        if self._restart_buf:
+            self.stop_buffer()         # ffmpeg.exe cannot be replaced while it is running
+        dlg = QProgressDialog("Downloading ffmpeg (about 100 MB)...", "Cancel", 0, 100, self)
+        dlg.setWindowModality(Qt.WindowModal)
+        dlg.setMinimumDuration(0)
+        dlg.setValue(0)
+
+        def done(_):
+            dlg.close()
+            self.reload_tools()
+
+        def failed(msg):
+            dlg.close()
+            self._restart_buf and self.start_buffer()
+            self.ctx.log("ffmpeg", msg)
+            QMessageBox.warning(self, "Download failed", msg + "\n\nYou can also download ffmpeg yourself and choose its folder in Settings.")
+
+        self.ctx.run(lambda emit, cancel: core.download_ffmpeg(lambda f: emit(int(f * 100))), done, failed,
+                     lambda v: dlg.setValue(v))
+
+    def reload_tools(self):
+        self.ctx.tools = core.find_tools(self.ctx.settings)
+        self.pages["settings"].refresh_tools()
+        self.pages["settings"].load_devices()
+        if self.ctx.tools:
+            self.toast.show_msg("ffmpeg is ready.")
+            self._after_tools()
+            if getattr(self, "_restart_buf", False) and not self.rb:
+                self._restart_buf = False
+                self.start_buffer()
+
+    def _pseudo(self, name: str):
+        if name in self.pages:
+            self.goto(name)
+        elif name == "__check_update__":
+            self.check_updates(True)
+        elif name == "__download_ffmpeg__":
+            self.download_ffmpeg()
+        elif name == "__reload_tools__":
+            self.reload_tools()
+
+    # ------------------------------------------------------------------ navigation / theme
+    def goto(self, key: str):
+        ed = self.pages["editor"]
+        if self.stack.currentWidget() is ed and key != "editor":
+            ed.stop()
+        nav_key = "clips" if key == "viewer" else key
+        prev = self.stack.currentWidget()
+        self.stack.setCurrentWidget(self.pages[key])
+        if prev is not self.pages[key] and key != "editor" and self.isVisible():
+            fade_in(self.pages[key], 160)
+        self.nav_btns[nav_key].setChecked(True)
+        self.title.setText(dict(NAV)[nav_key] if key != "viewer" else Path(self.pages["viewer"].path).stem or "Clip")
+        if key == "errors":
+            for e in self.ctx.events:
+                e["seen"] = True
+            self.update_badge()
+        if key == "clips":
+            self.pages["clips"].refresh()
+        if key == "settings":
+            self.pages["settings"].refresh_cache()
+        if key == "editor":
+            self.pages["editor"].setFocus()
+
+    def _action(self, name: str):
+        s = self.ctx.settings
+        if name == "toggle_buffer":
+            self.toggle_buffer()
+        elif name == "save_clip":
+            self.save_clip()
+        elif name == "toggle_record":
+            self.toggle_record()
+        elif name == "screenshot":
+            self.screenshot()
+        elif name == "new_edit":
+            self.goto("editor")
+            self.pages["editor"].choose_clip()
+        elif name == "open_project":
+            self.goto("editor")
+            self.pages["editor"].open_project_dialog()
+        elif name == "compress":
+            self.goto("compress")
+        elif name == "open_folder":
+            Path(s["output_dir"]).mkdir(parents=True, exist_ok=True)
+            core.open_folder(s["output_dir"])
+
+    def open_project(self, path: str):
+        if not self.ctx.tools:
+            self.ask_ffmpeg()
+            return
+        self.goto("editor")
+        self.pages["editor"].open_project(path)
+
+    def update_queue_badge(self):
+        n = len(self.ctx.jobs.active())
+        self.nav_btns["queue"].setText("Queue" + (f"   ({n})" if n else ""))
+
+    def watch_clip(self, path: str):
+        if not Path(path).exists():
+            return
+        self.goto("viewer")
+        self.pages["viewer"].show_clip(path)
+        self.title.setText(Path(path).stem)
+
+    def open_in_editor(self, path: str):
+        if not self.ctx.tools:
+            self.ask_ffmpeg()
+            return
+        self.goto("editor")
+        self.pages["editor"].load(path)
+
+    def open_in_share(self, path: str):
+        self.goto("share")
+        self.pages["share"].set_clip(path)
+
+    def update_badge(self):
+        unseen = len([e for e in self.ctx.events if e["level"] == "error" and not e.get("seen")])
+        n = len([i for i in self.ctx.issues if i.severity != "info"]) + unseen
+        self.nav_btns["errors"].setText("Errors" + (f"   ({n})" if n else ""))
+
+    def _set_theme(self, name: str):
+        self.ctx.settings["theme"] = name
+        self.ctx.settings.save()
+        self.apply_theme()
+
+    def apply_theme(self):
+        s = self.ctx.settings
+        t = theme.resolve(s["theme"], s["accent"])
+        theme.set_current(t)
+        QApplication.instance().setStyleSheet(theme.qss(t))
+        icon = make_icon(t["accent"])
+        self.setWindowIcon(icon)
+        self.tray.setIcon(icon)
+        for cb in (self.theme_cb, self.pages["settings"].theme):
+            cb.blockSignals(True)
+            cb.setCurrentText(s["theme"])
+            cb.blockSignals(False)
+        self.upd_lbl.setStyleSheet(f"color:{theme.GOOD}; font-weight:700;")
+        self.overlay.update()
+        self.pages["editor"].tl.update()
+        self.refresh_btn.update()
+        self._refresh_status()
+
+    # ------------------------------------------------------------------ recorder
+    def _rec_settings(self) -> dict:
+        s = dict(self.ctx.settings)
+        screens = QGuiApplication.screens()
+        if screens:
+            sc = screens[min(int(s["display_index"]), len(screens) - 1)]
+            g, dpr = sc.geometry(), sc.devicePixelRatio()
+            s["display_geom"] = [int(g.x() * dpr), int(g.y() * dpr), int(g.width() * dpr) // 2 * 2, int(g.height() * dpr) // 2 * 2]
+        return s
+
+    @property
+    def rb(self) -> ReplayBuffer | None:
+        return self.ctx.buffer if self.ctx.buffer and self.ctx.buffer.running else None
+
+    def toggle_buffer(self):
+        self.stop_buffer() if self.rb else self.start_buffer()
+
+    def start_buffer(self, after=None):
+        if not self.ctx.tools:
+            self.ask_ffmpeg()
+            return
+        if self.rb:
+            after and after()
+            return
+        s = self.ctx.settings
+        Path(s["output_dir"]).mkdir(parents=True, exist_ok=True)
+        rb = ReplayBuffer(self.ctx.tools, self._rec_settings())
+        self.buf_btn.setEnabled(False)
+        self.status.setText("Starting...")
+        auto = s["autofix_recorder"]
+
+        def done(notes):
+            self.ctx.buffer = rb
+            for k, v in rb.changes.items():
+                s[k] = v
+            if rb.changes:
+                s.save()
+                self.pages["settings"].reload_from_settings()
+            for n in notes:
+                self.ctx.log("Auto-fix", n, "fixed")
+            if notes:
+                self.toast.show_msg("Recorder problem fixed automatically: " + notes[-1])
+            self.buf_btn.setEnabled(True)
+            self._refresh_status()
+            after and after()
+
+        def failed(msg):
+            log = ""
+            try:
+                log = rb.log_path.read_text(errors="replace")[-500:]
+            except OSError:
+                pass
+            self.ctx.log("Recorder", msg + ("\n" + log if log else ""))
+            self.toast.show_msg("Could not start the replay buffer. See the Errors page.")
+            self.buf_btn.setEnabled(True)
+            self._refresh_status()
+
+        def work(emit, cancel):
+            try:
+                return rb.start_with_autofix(auto)
+            except RecorderError as e:
+                raise RuntimeError(f"{e} {e.log[-300:]}")
+
+        self.ctx.run(work, done, failed)
+
+    def stop_buffer(self):
+        rb = self.ctx.buffer
+        if rb:
+            if rb.recording:
+                self.toggle_record()
+            rb.stop()
+        self.ctx.buffer = None
+        self._refresh_status()
+
+    def _game(self) -> str:
+        t = core.foreground_title()
+        return "" if t.lower() in ("", "cclips") or t.lower().startswith("cclips") else t
+
+    def save_clip(self):
+        rb = self.rb
+        if not rb:
+            self.toast.show_msg("Start the replay buffer first.")
+            return
+        game = self._game()
+        self.ctx.run(lambda e, c: rb.save(game), self._clip_saved,
+                     lambda m: (self.ctx.log("Save clip", m), self.toast.show_msg("Saving failed. See the Errors page.")))
+
+    def _clip_saved(self, path):
+        path = str(path)
+        self.toast.show_msg(f"Clip saved: {Path(path).name}")
+        self.tray.showMessage("Clip saved", Path(path).name, QSystemTrayIcon.Information, 2500)
+        self.ctx.log("Clip", f"Saved {Path(path).name}", "info", path)
+        self.ctx.clipsChanged.emit()
+        s = self.ctx.settings
+        if s["clip_popup"]:
+            self.popup.flash(int(s["display_index"]), s["popup_corner"], int(s["popup_ms"]))
+        self.pages["errors"].check_new(path)
+
+    def toggle_record(self):
+        rb = self.rb
+        if not rb:
+            self.start_buffer(after=self.toggle_record)
+            return
+        Path(self.ctx.settings["recordings_dir"]).mkdir(parents=True, exist_ok=True)
+        if rb.recording:
+            self.rec_btn.setEnabled(False)
+            game = self._game()
+            self.ctx.run(lambda e, c: rb.stop_recording(game), self._rec_saved,
+                         lambda m: (self.rec_btn.setEnabled(True), self.ctx.log("Recording", m),
+                                    self.toast.show_msg("Saving the recording failed. See the Errors page.")))
+        else:
+            rb.rec_from = None
+            rb.start_recording()
+            self.toast.show_msg("Recording started. Press the record hotkey again to stop.")
+        self._refresh_status()
+
+    def _rec_saved(self, path):
+        self.rec_btn.setEnabled(True)
+        self._clip_saved(path)
+        self._refresh_status()
+
+    def _tick(self):
+        rb = self.ctx.buffer
+        if rb:
+            err = rb.alive_error()
+            if err:
+                self._recorder_died(rb, err)
+            elif rb.low_disk:
+                rb.low_disk = False
+                self._low_disk(rb)
+        self._refresh_status()
+
+    def _low_disk(self, rb: ReplayBuffer):
+        gb = self.ctx.settings["min_free_gb"]
+        self.ctx.log("Disk space", f"Less than {gb} GB free, so cclips stopped to keep your drive safe.")
+        self.toast.show_msg(f"Less than {gb} GB free. Stopped safely.")
+        self.tray.showMessage("cclips stopped", f"Less than {gb} GB free on the drive.", QSystemTrayIcon.Warning, 4000)
+        if rb.recording:
+            self.toggle_record()
+        self.stop_buffer()
+
+    def _recorder_died(self, rb: ReplayBuffer, err: str):
+        self.ctx.buffer = None
+        self.ctx.log("Recorder", err)
+        fix = rb._diagnose(err) if self.ctx.settings["autofix_recorder"] else None
+        if fix and time.time() - self.last_died_fix > 20:
+            self.last_died_fix = time.time()
+            for k, v in rb.changes.items():
+                self.ctx.settings[k] = v
+            self.ctx.settings.save()
+            self.ctx.log("Auto-fix", fix, "fixed")
+            self.toast.show_msg("Recorder stopped, fixed: " + fix + " Restarting...")
+            self.pages["settings"].reload_from_settings()
+            self.start_buffer()
+        else:
+            self.toast.show_msg("The replay buffer stopped unexpectedly. See the Errors page.")
+
+    def _refresh_status(self):
+        rb = self.rb
+        s = self.ctx.settings
+        if rb:
+            if rb.recording:
+                el = int(time.time() - rb.rec_started)
+                self.status.setText(f"Recording  {el // 60}:{el % 60:02d}")
+                self.rec_btn.setText("Stop recording")
+                self.rec_btn.setProperty("kind", "danger")
+            else:
+                self.status.setText("Replay buffer on")
+                self.rec_btn.setText("Start recording")
+                self.rec_btn.setProperty("kind", None)
+            tracks = " + ".join(rb.labels) or "no audio"
+            self.status_sub.setText(f"Last {s['buffer_seconds']} s  \u00b7  {s['fps']} fps  \u00b7  {tracks}")
+            self.buf_btn.setText("Stop replay buffer")
+            self.buf_btn.setProperty("kind", None)
+        else:
+            self.status.setText("Replay buffer off")
+            self.status_sub.setText("Start it to be able to save clips with a hotkey.")
+            self.buf_btn.setText("Start replay buffer")
+            self.buf_btn.setProperty("kind", "primary")
+            self.rec_btn.setText("Start recording")
+            self.rec_btn.setProperty("kind", None)
+        for b in (self.buf_btn, self.rec_btn):
+            b.style().unpolish(b)
+            b.style().polish(b)
+        rec_txt = ""
+        if rb and rb.recording:
+            el = int(time.time() - rb.rec_started)
+            rec_txt = f"{el // 60}:{el % 60:02d}  ·  click to stop"
+        self.pages["home"].set_state(bool(rb), bool(rb and rb.recording), rec_txt)
+        self.save_btn.setText(f"Save clip  ({s['hotkey'].upper()})")
+        self.rec_btn.setText(self.rec_btn.text() + f"  ({s['record_hotkey'].upper()})")
+        self.save_btn.setEnabled(bool(rb))
+        self.rec_btn.setEnabled(self.rec_btn.isEnabled())
+
+    def _register_hotkeys(self):
+        s = self.ctx.settings
+        err = self.hotkeys.set(s["hotkey"], s["record_hotkey"], s["shot_hotkey"], bool(s["hold_record"]), int(s["hold_ms"]))
+        err and self.ctx.log("Hotkeys", f"Global hotkeys unavailable: {err}")
+
+    def _apply_priorities(self):
+        s = self.ctx.settings
+        export_mod.PRIORITY, export_mod.THREADS = s["job_priority"], int(s["job_threads"])
+
+    def apply_settings(self):
+        s = self.ctx.settings
+        self._register_hotkeys()
+        self._apply_priorities()
+        Path(s["output_dir"]).mkdir(parents=True, exist_ok=True)
+        Path(s["recordings_dir"]).mkdir(parents=True, exist_ok=True)
+        self.ctx.clipsChanged.emit()
+        rb = self.rb
+        if rb and rb.recording:
+            self.toast.show_msg("Saved. Capture changes apply after the recording stops.")
+        elif rb:
+            rb.stop()
+            self.ctx.buffer = None
+            self.start_buffer()
+        self.overlay.apply(s["overlay"])
+        self._refresh_status()
+
+    # ------------------------------------------------------------------ screenshots
+    def screenshot(self):
+        self._shot_restore = self.isVisible() and not self.isMinimized()
+        if self._shot_restore:
+            self.hide()
+        QTimer.singleShot(260, self._shoot)
+
+    def _shoot(self):
+        s = self.ctx.settings
+        idx = int(s["display_index"])
+        try:
+            pm = screenshot.grab_screen(idx)
+        except Exception as e:  # noqa: BLE001
+            self.ctx.log("Screenshot", str(e))
+            self._shot_done(None)
+            return
+        if s["shot_area"]:
+            screens = QGuiApplication.screens()
+            self._picker = screenshot.AreaPicker(pm, screens[min(idx, len(screens) - 1)])
+            self._picker.picked.connect(self._shot_done)
+            self._picker.cancelled.connect(lambda: self._shot_done(None, cancelled=True))
+            self._picker.showFullScreen()
+            self._picker.activateWindow()
+        else:
+            self._shot_done(pm)
+
+    def _shot_done(self, pm, cancelled=False):
+        if getattr(self, "_shot_restore", False):
+            self.show_normal()
+        if cancelled:
+            return
+        if pm is None:
+            self.toast.show_msg("Screenshot failed. See the Errors page.")
+            return
+        try:
+            out = screenshot.save_shot(pm, self.ctx.settings)
+        except Exception as e:  # noqa: BLE001
+            self.ctx.log("Screenshot", str(e))
+            self.toast.show_msg("Could not save the screenshot. See the Errors page.")
+            return
+        extra = " and copied" if self.ctx.settings["shot_clipboard"] else ""
+        self.toast.show_msg(f"Screenshot saved{extra}: {out.name}")
+        self.ctx.log("Screenshot", f"Saved {out.name}", "info", str(out))
+
+    # ------------------------------------------------------------------ updates
+    def check_updates(self, manual: bool):
+        src = core.UPDATE_REPO
+        if not src:
+            if manual:
+                self.toast.show_msg("Set an update source in Settings first (your GitHub owner/repo).")
+                self.goto("settings")
+            return
+        self.refresh_btn.set_state("checking")
+
+        def done(r):
+            if r["newer"]:
+                self.update_info = r
+                self.refresh_btn.set_state("update")
+                self.upd_lbl.setText(f"Update available: v{r['latest']}")
+                self.upd_lbl.show()
+                self.refresh_btn.setToolTip(f"Update to v{r['latest']} (you have v{r['current']}). Click to download.")
+                manual and self.toast.show_msg(f"Update v{r['latest']} is available.")
+            else:
+                self.update_info = None
+                self.upd_lbl.hide()
+                self.refresh_btn.set_state("current")
+                self.refresh_btn.setToolTip("You are up to date. Click to check again.")
+                QTimer.singleShot(2500, lambda: self.refresh_btn.set_state("idle") if not self.update_info else None)
+                manual and self.toast.show_msg(f"You're up to date (v{r['current']}).")
+
+        def failed(msg):
+            self.refresh_btn.set_state("update" if self.update_info else "idle")
+            self.ctx.log("Update check", msg)
+            manual and self.toast.show_msg(msg[:140])
+
+        self.ctx.run(lambda e, c: updater.check(src), done, failed)
+
+    def update_clicked(self):
+        r = self.update_info
+        if not r:
+            self.check_updates(True)
+            return
+        kind = updater.kind_of(r.get("url", ""))
+        if kind == "page":                       # no installer attached to the release: open its page
+            box = QMessageBox(self)
+            box.setWindowTitle("Update available")
+            box.setText(f"cclips v{r['latest']} is available (you have v{r['current']}).\n\nThis release has no installer file attached, so it can only be opened in your browser.")
+            box.addButton("Open download page", QMessageBox.AcceptRole)
+            box.addButton("Later", QMessageBox.RejectRole)
+            box.exec()
+            if box.clickedButton().text() == "Open download page" and r.get("url"):
+                webbrowser.open(r["url"])
+            return
+        if self.rb and self.rb.recording:
+            self.toast.show_msg("Stop the recording first, then update.")
+            return
+        if not self.ctx.settings["auto_install_updates"]:
+            box = QMessageBox(self)
+            box.setWindowTitle("Update cclips")
+            box.setText(f"Update to v{r['latest']} now? (you have v{r['current']})")
+            box.setInformativeText((r.get("notes") or "") + "\n\ncclips downloads the update, closes, installs it and opens again. Your settings and clips are kept.")
+            box.addButton("Update now", QMessageBox.AcceptRole)
+            box.addButton("Later", QMessageBox.RejectRole)
+            box.exec()
+            if box.clickedButton().text() != "Update now":
+                return
+        self.install_update(r)
+
+    def install_update(self, r: dict):
+        dlg = QProgressDialog(f"Downloading cclips v{r['latest']}...", "Cancel", 0, 100, self)
+        dlg.setWindowModality(Qt.WindowModal)
+        dlg.setMinimumDuration(0)
+        dlg.setValue(0)
+        task = {}
+
+        def done(prep):
+            dlg.close()
+            try:
+                updater.launch(prep)
+            except Exception as e:  # noqa: BLE001
+                self.ctx.log("Update", str(e))
+                QMessageBox.warning(self, "Update failed", str(e))
+                return
+            self.toast.show_msg("Installing the update. cclips will open again in a moment.")
+            QTimer.singleShot(400, self.quit_app)
+
+        def failed(msg):
+            dlg.close()
+            if msg != "Cancelled":
+                self.ctx.log("Update", msg)
+                QMessageBox.warning(self, "Update failed", msg + "\n\nYou can still download it from the release page.")
+
+        task["t"] = self.ctx.run(lambda emit, cancel: updater.prepare(r["url"], lambda f: emit(int(f * 100)), cancel), done, failed,
+                                 lambda v: dlg.setValue(v))
+        dlg.canceled.connect(lambda: task["t"].cancel.set())
+
+    # ------------------------------------------------------------------ window lifecycle
+    def show_normal(self):
+        self.show_launch()
+        self.raise_()
+        self.activateWindow()
+
+    def show_launch(self):
+        """Open the way the user wants: maximized (default), full screen, or a normal window."""
+        mode = self.ctx.settings["window_mode"]
+        if mode == "fullscreen":
+            self.showFullScreen()
+        elif mode == "maximized":
+            self.showMaximized()
+        else:
+            self.showNormal()
+
+    def resizeEvent(self, e):
+        super().resizeEvent(e)
+        self.toast.reposition()
+
+    def closeEvent(self, e):
+        s = self.ctx.settings
+        if not self.really_quit and s["minimize_to_tray"] and self.tray.isVisible() and self.rb:
+            e.ignore()
+            self.hide()
+            self.tray.showMessage("cclips is still running", f"Press {s['hotkey'].upper()} to save a clip. Right-click the tray icon to quit.",
+                                  QSystemTrayIcon.Information, 3000)
+            return
+        self.quit_app()
+
+    def quit_app(self):
+        self.really_quit = True
+        try:
+            self.pages["editor"].stop()
+            if self.ctx.buffer:
+                if self.ctx.buffer.recording:
+                    try:
+                        self.ctx.buffer.stop_recording()
+                    except Exception:
+                        pass
+                self.ctx.buffer.stop()
+            self.hotkeys.stop()
+            self.hub.stop()
+            self.overlay.hide()
+            self.tray.hide()
+        finally:
+            QApplication.instance().quit()
+
+
+def main():
+    if core.IS_WIN:
+        try:   # own taskbar identity, so the taskbar shows the cclips icon instead of python's
+            import ctypes
+            ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("cclips.app")
+        except Exception:
+            pass
+    app = QApplication(sys.argv)
+    app.setApplicationName("cclips")
+    app.setStyle("Fusion")
+    app.setQuitOnLastWindowClosed(False)
+    lock = QLockFile(str(core.data_dir() / "cclips.lock"))
+    lock.setStaleLockTime(5000)
+    if not lock.tryLock(150):
+        QMessageBox.information(None, "cclips", "cclips is already running. Look for it in the system tray.")
+        return 0
+    settings = Settings()
+    win = MainWindow(settings, core.find_tools(settings))
+    win.show_launch()
+    code = app.exec()
+    lock.unlock()
+    return code

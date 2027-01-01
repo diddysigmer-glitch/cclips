@@ -1,0 +1,649 @@
+"""cclips core: settings, ffmpeg discovery/download, probing, devices, helpers."""
+from __future__ import annotations
+
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import urllib.request
+import zipfile
+from dataclasses import dataclass
+from functools import lru_cache
+from pathlib import Path
+
+APP = "cclips"
+VERSION = "1.2.0"
+UPDATE_REPO = "diddysigmer-glitch/cclips"     # fixed: updates only ever come from this GitHub repo
+IS_WIN = sys.platform.startswith("win")
+IS_MAC = sys.platform == "darwin"
+NOWIN = getattr(subprocess, "CREATE_NO_WINDOW", 0) if IS_WIN else 0
+# Developer switch: record synthetic lavfi sources instead of the real desktop.
+TEST_SOURCE = bool(os.environ.get("CCLIPS_TEST"))
+
+
+# --------------------------------------------------------------------------- paths
+def app_dir() -> Path:
+    if getattr(sys, "frozen", False):
+        return Path(sys.executable).parent
+    return Path(__file__).resolve().parent.parent
+
+
+def asset(name: str) -> Path:
+    """Bundled resource (works from source and from a PyInstaller build)."""
+    base = Path(getattr(sys, "_MEIPASS", app_dir()))
+    for d in (base / "assets", app_dir() / "assets"):
+        if (d / name).exists():
+            return d / name
+    return base / "assets" / name
+
+
+def data_dir() -> Path:
+    if os.environ.get("CCLIPS_HOME"):
+        base = Path(os.environ["CCLIPS_HOME"])
+    elif IS_WIN:
+        base = Path(os.environ.get("APPDATA") or Path.home()) / APP
+    else:
+        base = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / APP
+    base.mkdir(parents=True, exist_ok=True)
+    return base
+
+
+def run(cmd, timeout=None) -> subprocess.CompletedProcess:
+    return subprocess.run(cmd, capture_output=True, text=True, errors="replace",
+                          creationflags=NOWIN, timeout=timeout)
+
+
+# --------------------------------------------------------------------------- settings
+DEFAULTS = dict(
+    output_dir=str(Path.home() / "Videos" / "cclips"),                    # saved replay clips
+    recordings_dir=str(Path.home() / "Videos" / "cclips" / "Recordings"),  # full recordings
+    capture_source="display",   # display | window
+    display_index=0,            # which monitor (0 = primary / first)
+    window_title="",            # for capture_source == "window"
+    buffer_seconds=30,
+    fps=60,
+    capture="gdigrab",          # gdigrab | ddagrab (Windows) / x11grab (Linux)
+    encoder="libx264",          # libx264 | h264_nvenc | h264_amf | h264_qsv
+    quality=21,                 # CRF / CQ, lower = better
+    codec="h264",               # capture codec: h264 | hevc
+    rate_control="crf",         # crf (constant quality) | bitrate
+    video_kbps=12000,           # used when rate_control == "bitrate"
+    clip_format="mp4",          # mp4 | mkv
+    segment_len=1,              # replay buffer segment length in seconds (1 | 2 | 4)
+    buffer_dir="",              # replay buffer scratch folder ("" = inside the cclips data folder)
+    desktop_vol=100,            # percent
+    mic_vol=100,
+    max_height=0,               # 0 = native
+    draw_mouse=True,
+    desktop_audio="",
+    mic_audio="",
+    hotkey="f9",                # save replay clip
+    record_hotkey="f10",        # start/stop full recording
+    audio_kbps=160,
+    ffmpeg_dir="",
+    theme="Midnight",
+    accent="",                  # custom accent colour override, "#rrggbb"
+    start_buffer_on_launch=False,
+    minimize_to_tray=True,
+    autofix_clips=True,
+    autofix_recorder=True,
+    keep_backups=True,
+    shot_hotkey="f11",          # screenshot
+    shot_area=True,             # drag to choose an area
+    shot_clipboard=True,        # copy the screenshot to the clipboard
+    shot_hide_cursor=False,
+    screenshots_dir="",         # "" = <clips folder>/Screenshots
+    name_template="{game} {date} {time}",
+    strip_metadata=False,
+    min_free_gb=2,              # stop recording safely below this much free space
+    cache_limit_gb=10,
+    cleanup_cache="never",      # never | 1 | 7 | 30  (days)
+    cleanup_clips="never",
+    cleanup_jobs="never",
+    heavy_jobs=1,               # encodes running at once
+    light_jobs=3,
+    hold_jobs_while_recording=True,
+    start_with_windows=False,
+    compressor=dict(),          # last used compressor settings
+    recent_projects=[],
+    window_mode="maximized",    # maximized | fullscreen | normal: how the window opens every time
+    clip_popup=True,            # show the cclips logo for a moment when a clip is saved
+    popup_ms=1000,
+    popup_corner="top-right",   # top-right | top-left | bottom-right | bottom-left
+    hold_record=False,          # one key: tap = save replay, hold = start/stop recording
+    hold_ms=700,
+    prefer_gpu=True,            # use NVENC/AMF/QuickSync automatically when the encoder is still the CPU default
+    recorder_prio="normal",      # CPU priority of the replay recorder: normal | above (never below: starving it makes the clip stutter)
+    job_priority="below",       # CPU priority of exports and compressions: idle | below | normal
+    job_threads=0,              # encoder threads for exports (0 = automatic)
+    auto_install_updates=False,
+    overlay=dict(
+        enabled=False, keyboard=True, mouse=True, controller=True,
+        keys="W,A,S,D,SHIFT,CTRL,SPACE,E,Q,R,F", position="Bottom left", margin=28, screen=0,
+        scale=100, opacity=92, show_history=True, show_combos=True, accent="",
+        combos=[dict(name="Quick combo", seq="LMB,LMB,RMB", window=900),
+                dict(name="Hadouken", seq="DOWN,RIGHT,A", window=700)],
+    ),
+    share_consent=False,
+    share_provider="Litterbox (temporary)",
+    share_expiry="72h",
+)
+
+
+class Settings(dict):
+    def __init__(self):
+        super().__init__(DEFAULTS)
+        self["share_history"] = []
+        self["compressor"] = {}
+        self["recent_projects"] = []
+        self["overlay"] = json.loads(json.dumps(DEFAULTS["overlay"]))
+        self.path = data_dir() / "settings.json"
+        try:
+            saved = json.loads(self.path.read_text("utf-8"))
+            ov = dict(self["overlay"], **saved.pop("overlay", {}))
+            self.update(saved)
+            self["overlay"] = ov
+        except Exception:
+            pass
+
+    def save(self):
+        try:
+            self.path.write_text(json.dumps(self, indent=2), "utf-8")
+        except OSError:
+            pass
+
+
+def hide_path(p) -> None:
+    """Mark a folder hidden on Windows (dot-folders are already hidden elsewhere)."""
+    if IS_WIN:
+        try:
+            import ctypes
+            ctypes.windll.kernel32.SetFileAttributesW(str(p), 0x02)
+        except Exception:  # noqa: BLE001
+            pass
+
+
+# --------------------------------------------------------------------------- process priority
+_PRIO = {"idle": 0x00000040, "below": 0x00004000, "normal": 0, "above": 0x00008000}
+
+
+def prio_flags(level: str) -> int:
+    """Windows creationflags that start a child process at a lower CPU priority (0 elsewhere)."""
+    return _PRIO.get(level, 0) if IS_WIN else 0
+
+
+def lower_priority(proc, level: str):
+    """Non-Windows fallback: renice a running child."""
+    if IS_WIN or level == "normal" or proc is None:
+        return
+    try:
+        import psutil  # optional
+        psutil.Process(proc.pid).nice(19 if level == "idle" else 10)
+    except Exception:  # noqa: BLE001
+        try:
+            os.setpriority(os.PRIO_PROCESS, proc.pid, 19 if level == "idle" else 10)
+        except Exception:  # noqa: BLE001
+            pass
+
+
+# --------------------------------------------------------------------------- ffmpeg tools
+@dataclass
+class Tools:
+    ffmpeg: str
+    ffprobe: str
+
+
+def find_tools(settings=None) -> Tools | None:
+    f, p = ("ffmpeg.exe", "ffprobe.exe") if IS_WIN else ("ffmpeg", "ffprobe")
+    dirs = []
+    if settings and settings.get("ffmpeg_dir"):
+        dirs.append(Path(settings["ffmpeg_dir"]))
+    dirs += [app_dir() / "ffmpeg", app_dir(), data_dir() / "ffmpeg"]
+    for d in dirs:
+        if (d / f).exists() and (d / p).exists():
+            return Tools(str(d / f), str(d / p))
+    a, b = shutil.which("ffmpeg"), shutil.which("ffprobe")
+    return Tools(a, b) if a and b else None
+
+
+FFMPEG_URLS = [
+    "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-gpl.zip",
+    "https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip",
+]
+
+
+def download_ffmpeg(progress=None):
+    """Windows only: fetch a static ffmpeg build into %APPDATA%/cclips/ffmpeg."""
+    if not IS_WIN:
+        raise RuntimeError("Automatic download is Windows-only. Install ffmpeg with your package manager.")
+    dest = data_dir() / "ffmpeg"
+    dest.mkdir(exist_ok=True)
+    last = None
+    for url in FFMPEG_URLS:
+        tmp = dest / "download.zip"
+        try:
+            req = urllib.request.Request(url, headers={"User-Agent": f"cclips/{VERSION}"})
+            with urllib.request.urlopen(req, timeout=30) as r, open(tmp, "wb") as out:
+                total = int(r.headers.get("Content-Length") or 0)
+                got = 0
+                while True:
+                    chunk = r.read(1 << 20)
+                    if not chunk:
+                        break
+                    out.write(chunk)
+                    got += len(chunk)
+                    if progress and total:
+                        progress(got / total)
+            with zipfile.ZipFile(tmp) as z:
+                for name in z.namelist():
+                    base = name.rsplit("/", 1)[-1]
+                    if base in ("ffmpeg.exe", "ffprobe.exe"):
+                        with z.open(name) as s, open(dest / base, "wb") as o:
+                            shutil.copyfileobj(s, o)
+            tmp.unlink(missing_ok=True)
+            if (dest / "ffmpeg.exe").exists() and (dest / "ffprobe.exe").exists():
+                return dest
+        except Exception as e:  # try next mirror
+            last = e
+            tmp.unlink(missing_ok=True)
+    raise RuntimeError(f"Could not download ffmpeg: {last}")
+
+
+@lru_cache(maxsize=None)
+def filter_has_option(ffmpeg: str, flt: str, opt: str) -> bool:
+    r = run([ffmpeg, "-hide_banner", "-h", f"filter={flt}"])
+    return opt in (r.stdout + r.stderr)
+
+
+@lru_cache(maxsize=None)
+def fps_mode_args(ffmpeg: str) -> list:
+    r = run([ffmpeg, "-hide_banner", "-h", "full"])
+    return ["-fps_mode", "cfr"] if "-fps_mode" in (r.stdout + r.stderr) else ["-vsync", "cfr"]
+
+
+def ffmpeg_version(tools: Tools) -> str:
+    r = run([tools.ffmpeg, "-version"])
+    return (r.stdout.splitlines() or ["ffmpeg"])[0][:80]
+
+
+# --------------------------------------------------------------------------- probing
+def _f(x, d=0.0):
+    try:
+        return float(x)
+    except (TypeError, ValueError):
+        return d
+
+
+def _track_title(s: dict, i: int) -> str:
+    tags = s.get("tags") or {}
+    if tags.get("title"):
+        return tags["title"]
+    h = tags.get("handler_name", "")
+    if h and "handler" not in h.lower() and not h.lower().startswith(("isomedia", "core media", "sound")):
+        return h
+    return f"Track {i + 1}"
+
+
+def probe(tools: Tools, path) -> dict:
+    r = run([tools.ffprobe, "-v", "error", "-show_format", "-show_streams", "-of", "json", str(path)])
+    if r.returncode:
+        raise RuntimeError(r.stderr.strip() or "ffprobe could not read this file")
+    j = json.loads(r.stdout or "{}")
+    streams, fmt = j.get("streams", []), j.get("format", {})
+    v = next((s for s in streams if s.get("codec_type") == "video"), None)
+    aud = [s for s in streams if s.get("codec_type") == "audio"]
+    fps = 0.0
+    if v:
+        for key in ("avg_frame_rate", "r_frame_rate"):
+            n, _, d = (v.get(key) or "0/1").partition("/")
+            d = _f(d, 1.0)
+            if d and _f(n):
+                fps = _f(n) / d
+                break
+    dur = _f(fmt.get("duration")) or _f(v.get("duration") if v else 0)
+    return dict(
+        path=str(path),
+        duration=dur,
+        size=int(_f(fmt.get("size"))) or os.path.getsize(path),
+        has_video=bool(v),
+        width=int(v.get("width", 0)) if v else 0,
+        height=int(v.get("height", 0)) if v else 0,
+        fps=fps or 30.0,
+        vcodec=(v or {}).get("codec_name", ""),
+        pix_fmt=(v or {}).get("pix_fmt", ""),
+        v_start=_f((v or {}).get("start_time")),
+        audio=[dict(index=i, codec=s.get("codec_name", ""), start=_f(s.get("start_time")),
+                    channels=int(s.get("channels", 2) or 2),
+                    title=_track_title(s, i))
+               for i, s in enumerate(aud)],
+    )
+
+
+def list_windows() -> list[str]:
+    """Titles of visible top-level windows (Windows only), for game-window capture."""
+    if not IS_WIN:
+        return []
+    import ctypes
+    from ctypes import wintypes
+    user32 = ctypes.windll.user32
+    titles: list[str] = []
+    proto = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+
+    def enum(hwnd, _lp):
+        if user32.IsWindowVisible(hwnd):
+            n = user32.GetWindowTextLengthW(hwnd)
+            if n:
+                buf = ctypes.create_unicode_buffer(n + 1)
+                user32.GetWindowTextW(hwnd, buf, n + 1)
+                t = buf.value.strip()
+                if t and t not in titles and t not in ("Program Manager", "Settings", "cclips"):
+                    titles.append(t)
+        return True
+
+    user32.EnumWindows(proto(enum), 0)
+    return titles
+
+
+# --------------------------------------------------------------------------- audio devices
+LOOPBACK_HINTS = ("stereo mix", "virtual-audio-capturer", "what u hear", "loopback", "wave out",
+                  "cable output", "monitor of", ".monitor")
+MIC_HINTS = ("microphone", "mic", "headset", "line in", "input", "webcam")
+
+
+def list_audio_devices(tools: Tools) -> list[str]:
+    """Names of capture-capable audio devices (DirectShow on Windows, PulseAudio on Linux)."""
+    names: list[str] = []
+    if IS_WIN:
+        r = run([tools.ffmpeg, "-hide_banner", "-list_devices", "true", "-f", "dshow", "-i", "dummy"])
+        in_audio = False
+        for line in r.stderr.splitlines():
+            if "DirectShow audio devices" in line:
+                in_audio = True
+                continue
+            if "DirectShow video devices" in line:
+                in_audio = False
+                continue
+            if "Alternative name" in line:
+                continue
+            m = re.search(r'"([^"]+)"\s*\((audio|video|none)[^)]*\)', line)
+            if m:
+                if m.group(2) == "audio" and m.group(1) not in names:
+                    names.append(m.group(1))
+                continue
+            m = re.search(r'"([^"]+)"', line)
+            if in_audio and m and m.group(1) not in names:
+                names.append(m.group(1))
+    elif shutil.which("pactl"):
+        r = run(["pactl", "list", "short", "sources"])
+        for line in r.stdout.splitlines():
+            parts = line.split("\t")
+            if len(parts) > 1:
+                names.append(parts[1])
+    return names
+
+
+def qt_audio_devices() -> dict:
+    """Every playback and recording device Windows (or the OS) knows about, with the default flagged. GUI thread only."""
+    try:
+        from PySide6.QtMultimedia import QMediaDevices
+        outs = [(d.description(), bool(d.isDefault())) for d in QMediaDevices.audioOutputs()]
+        ins = [(d.description(), bool(d.isDefault())) for d in QMediaDevices.audioInputs()]
+    except Exception:  # noqa: BLE001
+        outs, ins = [], []
+    return dict(outputs=outs, inputs=ins)
+
+
+def _nm(s: str) -> str:
+    return re.sub(r"[^a-z0-9]+", " ", s.lower()).strip()
+
+
+def same_device(a: str, b: str) -> bool:
+    a, b = _nm(a), _nm(b)
+    return bool(a and b and (a == b or a.startswith(b) or b.startswith(a)))
+
+
+def loopback_supported() -> bool:
+    if os.environ.get("CCLIPS_FAKE_LOOPBACK"):
+        return True
+    if not IS_WIN:
+        return False
+    try:
+        import pyaudiowpatch  # noqa: F401
+        return True
+    except ImportError:
+        return False
+
+
+def audio_choices(capture_names: list[str], qt: dict, current_desk: str = "", current_mic: str = "") -> dict:
+    """Build the two audio dropdowns. Each is a list of ('header', None) or (label, saved_value) entries.
+    System audio = what you hear: every playback device (recorded by loopback) + loopback-style capture devices.
+    Microphone = every recording device."""
+    loop_caps = [n for n in capture_names if any(h in n.lower() for h in LOOPBACK_HINTS)]
+    mics = [n for n in capture_names if n not in loop_caps]
+    def_in = next((n for n, d in qt.get("inputs", []) if d), "")
+    def_out = next((n for n, d in qt.get("outputs", []) if d), "")
+    # inputs the OS lists that ffmpeg's own list missed (shown so nothing is hidden)
+    extra_in = [n for n, _ in qt.get("inputs", []) if not any(same_device(n, c) for c in capture_names)]
+
+    inputs: list = []
+    if mics or extra_in:
+        inputs.append(("Recording devices", None))
+        for n in mics:
+            inputs.append((n + ("   \u2605 default" if def_in and same_device(n, def_in) else ""), n))
+        for n in extra_in:
+            inputs.append((n + "   (listed by Windows only)", n))
+    if loop_caps:
+        inputs.append(("Loopback recording devices", None))
+        inputs += [(n, n) for n in loop_caps]
+
+    outputs: list = []
+    outs = qt.get("outputs", [])
+    if IS_WIN or os.environ.get("CCLIPS_FAKE_LOOPBACK"):
+        outputs.append(("Playback devices (records what you hear)", None))
+        outputs.append(("Default playback device" + (f"   ({def_out})" if def_out else ""), "loop:"))
+        for n, d in outs:
+            outputs.append((n + ("   \u2605 default" if d else ""), f"loop:{n}"))
+    elif outs:
+        outputs.append(("Playback devices (use a 'monitor' source below to record them)", None))
+        outputs += [(n + ("   \u2605 default" if d else ""), "") for n, d in outs]
+        outputs = [o for o in outputs if o[1] is None]
+    if loop_caps:
+        outputs.append(("Loopback recording devices", None))
+        outputs += [(n, n) for n in loop_caps]
+    if mics:
+        outputs.append(("Other recording devices", None))
+        outputs += [(n, n) for n in mics]
+    return dict(inputs=inputs, outputs=outputs, default_in=def_in, default_out=def_out,
+                auto_desk="loop:" if (IS_WIN or os.environ.get("CCLIPS_FAKE_LOOPBACK")) else (loop_caps[0] if loop_caps else ""),
+                auto_mic=next((n for n in mics if def_in and same_device(n, def_in)), mics[0] if mics else ""))
+
+
+def guess_devices(names: list[str]) -> tuple[str, str]:
+    """(desktop_loopback_device, microphone_device) best guesses."""
+    low = [n.lower() for n in names]
+    desk = next((names[i] for i, n in enumerate(low) if any(h in n for h in LOOPBACK_HINTS)), "")
+    mic = next((names[i] for i, n in enumerate(low)
+                if names[i] != desk and any(h in n for h in MIC_HINTS) and
+                not any(h in n for h in LOOPBACK_HINTS)), "")
+    return desk, mic
+
+
+# --------------------------------------------------------------------------- audio bitrate guide
+AUDIO_BITRATES = [
+    (64, "Voice only / tight size limits",
+     "Speech stays clear but game audio and music sound thin. Use only to squeeze a clip under a strict size limit."),
+    (96, "Small clips",
+     "Fine for typical game audio. You may notice a little loss on cymbals, music and fast effects."),
+    (128, "Recommended for sharing",
+     "Sounds transparent for most game and voice audio. Best default when exporting to a target file size."),
+    (160, "Recommended for recording",
+     "Small safety margin for clips you will edit later. Default for the replay buffer."),
+    (192, "High quality",
+     "Choose it for music-heavy clips or when size is not a concern."),
+    (256, "Overkill for clips",
+     "AAC is already transparent around 160 to 192 kbps. Only worth it for music-focused clips."),
+    (320, "Maximum",
+     "No audible benefit for clips. Those bytes are better spent on video quality."),
+]
+
+
+def mb_per_min(kbps: int) -> float:
+    return kbps * 1000 / 8 * 60 / (1024 * 1024)
+
+
+def bitrate_note(kbps: int) -> str:
+    for k, title, text in AUDIO_BITRATES:
+        if k == kbps:
+            return f"{title}: {text} (about {mb_per_min(k):.2f} MB per minute, per audio track)"
+    return ""
+
+
+# --------------------------------------------------------------------------- misc
+def fmt_time(t: float, ms=False) -> str:
+    t = max(0.0, t)
+    h, m, s = int(t // 3600), int(t % 3600 // 60), t % 60
+    sec = f"{s:04.1f}" if ms else f"{int(s):02d}"
+    return f"{h}:{m:02d}:{sec}" if h else f"{m}:{sec}"
+
+
+def fmt_size(n: float) -> str:
+    for unit in ("B", "KB", "MB", "GB"):
+        if n < 1024 or unit == "GB":
+            return f"{n:.0f} {unit}" if unit == "B" else f"{n:.1f} {unit}"
+        n /= 1024
+    return f"{n:.1f} GB"
+
+
+def reveal_in_folder(path) -> None:
+    path = os.path.normpath(str(path))
+    if IS_WIN:
+        subprocess.Popen(f'explorer /select,"{path}"')
+    elif IS_MAC:
+        subprocess.Popen(["open", "-R", path])
+    else:
+        subprocess.Popen(["xdg-open", os.path.dirname(path)])
+
+
+def open_folder(path) -> None:
+    path = os.path.normpath(str(path))
+    if IS_WIN:
+        os.startfile(path)  # type: ignore[attr-defined]
+    elif IS_MAC:
+        subprocess.Popen(["open", path])
+    else:
+        subprocess.Popen(["xdg-open", path])
+
+
+# --------------------------------------------------------------------------- encoders, names, disk
+@lru_cache(maxsize=None)
+def available_encoders(ffmpeg: str) -> frozenset:
+    r = run([ffmpeg, "-hide_banner", "-encoders"])
+    names = set()
+    for line in r.stdout.splitlines():
+        parts = line.split()
+        if len(parts) >= 2 and line.startswith((" V", " A")):
+            names.add(parts[1])
+    return frozenset(names)
+
+
+CLIP_EXTS = (".mp4", ".mkv", ".webm")
+
+
+def foreground_title() -> str:
+    """Title of the window that has focus (used for the {game} name part)."""
+    if not IS_WIN:
+        return ""
+    try:
+        import ctypes
+        u = ctypes.windll.user32
+        h = u.GetForegroundWindow()
+        n = u.GetWindowTextLengthW(h)
+        buf = ctypes.create_unicode_buffer(n + 1)
+        u.GetWindowTextW(h, buf, n + 1)
+        return buf.value.strip()
+    except Exception:
+        return ""
+
+
+def safe_name(text: str) -> str:
+    text = re.sub(r'[<>:"/\\|?*\x00-\x1f]', " ", text)
+    return re.sub(r"\s+", " ", text).strip(" .") or "clip"
+
+
+def name_from_template(template: str, ext: str, folder, game: str = "", kind: str = "") -> Path:
+    """{game} {date} {time} {kind} {n} -> a free, filesystem-safe path inside `folder`."""
+    import time as _t
+    game = safe_name(game) if game else "Desktop"
+    name = (template or "{game} {date} {time}")
+    name = name.replace("{game}", game).replace("{date}", _t.strftime("%Y-%m-%d")) \
+               .replace("{time}", _t.strftime("%H-%M-%S")).replace("{kind}", kind)
+    base = safe_name(name.replace("{n}", ""))
+    folder = Path(folder)
+    out = folder / f"{base}{ext}"
+    n = 2
+    while out.exists():
+        out = folder / f"{base} ({n}){ext}"
+        n += 1
+    return out
+
+
+def disk_free_gb(path) -> float:
+    p = Path(path)
+    while not p.exists() and p.parent != p:
+        p = p.parent
+    try:
+        return shutil.disk_usage(p).free / 1024 ** 3
+    except OSError:
+        return 1e9
+
+
+def set_start_with_windows(on: bool) -> str | None:
+    """Register / remove cclips in the current user's Run key (Windows only). Returns an error text or None."""
+    if not IS_WIN:
+        return "Start with Windows is only available on Windows."
+    try:
+        import winreg
+        key = winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Run", 0,
+                             winreg.KEY_SET_VALUE)
+        if on:
+            exe = sys.executable if getattr(sys, "frozen", False) else f'"{sys.executable}" "{app_dir() / "cclips.py"}"'
+            winreg.SetValueEx(key, APP, 0, winreg.REG_SZ, exe if getattr(sys, "frozen", False) else exe)
+        else:
+            try:
+                winreg.DeleteValue(key, APP)
+            except FileNotFoundError:
+                pass
+        winreg.CloseKey(key)
+    except Exception as e:  # noqa: BLE001
+        return str(e)
+    return None
+
+
+def dir_size(path) -> tuple[int, int]:
+    total = count = 0
+    for root, _d, files in os.walk(path):
+        for f in files:
+            try:
+                total += os.path.getsize(os.path.join(root, f))
+                count += 1
+            except OSError:
+                pass
+    return total, count
+
+
+def clean_old_files(path, days: int, patterns=None) -> int:
+    """Delete files older than `days` days in `path`. Returns how many were removed."""
+    import time as _t
+    cutoff, n = _t.time() - days * 86400, 0
+    for root, _d, files in os.walk(path):
+        for f in files:
+            fp = os.path.join(root, f)
+            try:
+                if os.path.getmtime(fp) < cutoff:
+                    os.remove(fp)
+                    n += 1
+            except OSError:
+                pass
+    return n
