@@ -655,6 +655,17 @@ class SettingsPage(QWidget):
     def save(self):
         before = self.ctx.settings["start_with_windows"]
         self.collect()
+        s = self.ctx.settings
+        if s["desktop_audio"].startswith("loop:") and not core.loopback_supported():
+            s["desktop_audio"] = ""
+            self.ctx.log("Audio", "Recording a playback device needs the 'pyaudiowpatch' package, which is missing, so system audio was turned off. "
+                                  "Reinstall cclips from the latest setup, or pick Stereo Mix / a virtual cable.")
+            self.ctx.toast("System audio needs 'pyaudiowpatch' and isn't available, so it was turned off. See Errors.")
+            self._fill_dev(self.desk, (getattr(self, "choices", None) or {"outputs": []})["outputs"], "")
+        if s["desktop_audio"] and s["desktop_audio"] == s["mic_audio"]:
+            self.ctx.toast("System audio and microphone are the same device, so the microphone was turned off.")
+            s["mic_audio"] = ""
+            self._fill_dev(self.mic, (getattr(self, "choices", None) or {"inputs": []})["inputs"], "")
         if self.ctx.settings["start_with_windows"] != before and core.IS_WIN:
             err = core.set_start_with_windows(self.ctx.settings["start_with_windows"])
             err and self.ctx.log("Settings", f"Start with Windows: {err}")

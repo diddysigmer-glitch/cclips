@@ -120,10 +120,10 @@ class ReplayBuffer:
                     raise RecorderError(str(e), f"{dev} {e}")
                 self.feeders.append(fd)
             elif IS_WIN:
-                cmd += ["-thread_queue_size", "1024", "-use_wallclock_as_timestamps", "1",
+                cmd += [*core.tq_args(ff), "-use_wallclock_as_timestamps", "1",
                         "-f", "dshow", "-audio_buffer_size", "50", "-i", f"audio={dev}"]
             else:
-                cmd += ["-thread_queue_size", "1024", "-f", "pulse", "-i", dev]
+                cmd += [*core.tq_args(ff), "-f", "pulse", "-i", dev]
             labels.append((label, idx))
             idx += 1
         vf = []
@@ -195,6 +195,11 @@ class ReplayBuffer:
 
     def _diagnose(self, log: str) -> str | None:
         s = self.s
+        if "tcp://127.0.0.1" in log and str(s.get("desktop_audio", "")).startswith("loop:"):
+            dev = s["desktop_audio"]
+            s["desktop_audio"] = ""
+            self.changes["desktop_audio"] = ""
+            return f"Recording the playback device '{dev[5:] or 'default'}' failed, so system audio was turned off. Pick Stereo Mix or a virtual cable instead."
         for key, name in (("desktop_audio", "Desktop audio"), ("mic_audio", "Microphone")):
             dev = s.get(key)
             if dev and dev in log:

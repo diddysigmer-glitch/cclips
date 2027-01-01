@@ -258,6 +258,14 @@ def filter_has_option(ffmpeg: str, flt: str, opt: str) -> bool:
 
 
 @lru_cache(maxsize=None)
+def tq_args(ffmpeg: str, n: int = 1024) -> tuple:
+    """'-thread_queue_size N' only if this ffmpeg accepts it as an input option (some newer builds refuse it)."""
+    r = run([ffmpeg, "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-thread_queue_size", str(n),
+             "-i", "anullsrc=d=0.1", "-t", "0.1", "-f", "null", os.devnull], timeout=20)
+    return ("-thread_queue_size", str(n)) if r.returncode == 0 else ()
+
+
+@lru_cache(maxsize=None)
 def fps_mode_args(ffmpeg: str) -> list:
     r = run([ffmpeg, "-hide_banner", "-h", "full"])
     return ["-fps_mode", "cfr"] if "-fps_mode" in (r.stdout + r.stderr) else ["-vsync", "cfr"]
@@ -416,47 +424,48 @@ def loopback_supported() -> bool:
         return False
 
 
+def playback_devices(qt: dict) -> list:
+    """Playback devices as (name, is_default). Prefer the exact WASAPI names (the ones loopback recording needs); fall back to Qt's list."""
+    if IS_WIN and not os.environ.get("CCLIPS_FAKE_LOOPBACK"):
+        try:
+            from .loopback import list_playback
+            got = list_playback()
+            if got:
+                return got
+        except Exception:  # noqa: BLE001
+            pass
+    return list(qt.get("outputs", []))
+
+
 def audio_choices(capture_names: list[str], qt: dict, current_desk: str = "", current_mic: str = "") -> dict:
-    """Build the two audio dropdowns. Each is a list of ('header', None) or (label, saved_value) entries.
-    System audio = what you hear: every playback device (recorded by loopback) + loopback-style capture devices.
-    Microphone = every recording device."""
+    """Two separate dropdowns, never mixed:
+    inputs  (Microphone)         = recording devices only.
+    outputs (System / game audio) = playback devices (recorded by loopback) + loopback-style capture devices (Stereo Mix, virtual cables).
+    Each list holds ('Header', None) or (label, saved_value)."""
     loop_caps = [n for n in capture_names if any(h in n.lower() for h in LOOPBACK_HINTS)]
     mics = [n for n in capture_names if n not in loop_caps]
     def_in = next((n for n, d in qt.get("inputs", []) if d), "")
-    def_out = next((n for n, d in qt.get("outputs", []) if d), "")
-    # inputs the OS lists that ffmpeg's own list missed (shown so nothing is hidden)
-    extra_in = [n for n, _ in qt.get("inputs", []) if not any(same_device(n, c) for c in capture_names)]
+    outs = playback_devices(qt)
+    def_out = next((n for n, d in outs if d), "")
 
     inputs: list = []
-    if mics or extra_in:
-        inputs.append(("Recording devices", None))
+    if mics:
+        inputs.append(("Microphones and recording devices", None))
         for n in mics:
             inputs.append((n + ("   \u2605 default" if def_in and same_device(n, def_in) else ""), n))
-        for n in extra_in:
-            inputs.append((n + "   (listed by Windows only)", n))
-    if loop_caps:
-        inputs.append(("Loopback recording devices", None))
-        inputs += [(n, n) for n in loop_caps]
 
     outputs: list = []
-    outs = qt.get("outputs", [])
-    if IS_WIN or os.environ.get("CCLIPS_FAKE_LOOPBACK"):
+    can_loop = IS_WIN or bool(os.environ.get("CCLIPS_FAKE_LOOPBACK"))
+    if can_loop and outs:
         outputs.append(("Playback devices (records what you hear)", None))
         outputs.append(("Default playback device" + (f"   ({def_out})" if def_out else ""), "loop:"))
         for n, d in outs:
             outputs.append((n + ("   \u2605 default" if d else ""), f"loop:{n}"))
-    elif outs:
-        outputs.append(("Playback devices (use a 'monitor' source below to record them)", None))
-        outputs += [(n + ("   \u2605 default" if d else ""), "") for n, d in outs]
-        outputs = [o for o in outputs if o[1] is None]
     if loop_caps:
-        outputs.append(("Loopback recording devices", None))
+        outputs.append(("Loopback devices (Stereo Mix, virtual cables)", None))
         outputs += [(n, n) for n in loop_caps]
-    if mics:
-        outputs.append(("Other recording devices", None))
-        outputs += [(n, n) for n in mics]
     return dict(inputs=inputs, outputs=outputs, default_in=def_in, default_out=def_out,
-                auto_desk="loop:" if (IS_WIN or os.environ.get("CCLIPS_FAKE_LOOPBACK")) else (loop_caps[0] if loop_caps else ""),
+                auto_desk="loop:" if (can_loop and outs) else (loop_caps[0] if loop_caps else ""),
                 auto_mic=next((n for n in mics if def_in and same_device(n, def_in)), mics[0] if mics else ""))
 
 

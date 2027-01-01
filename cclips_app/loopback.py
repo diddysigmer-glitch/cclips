@@ -25,6 +25,29 @@ def _match(a: str, b: str) -> bool:
     return bool(a and b and (a == b or a.startswith(b) or b.startswith(a) or a in b or b in a))
 
 
+def list_playback() -> list:
+    """[(name, is_default)] of playback devices that WASAPI loopback can record. Empty when pyaudiowpatch is missing."""
+    try:
+        import pyaudiowpatch as pa
+    except ImportError:
+        return []
+    p = pa.PyAudio()
+    try:
+        api = p.get_host_api_info_by_type(pa.paWASAPI)
+        dflt = p.get_device_info_by_index(api["defaultOutputDevice"])["name"]
+        names, seen = [], set()
+        for l in p.get_loopback_device_info_generator():
+            n = l["name"].replace(" [Loopback]", "")
+            if n not in seen:
+                seen.add(n)
+                names.append((n, _match(n, dflt)))
+        return names
+    except Exception:  # noqa: BLE001
+        return []
+    finally:
+        p.terminate()
+
+
 class _Fake:
     """Test stand-in: a quiet 440 Hz tone generated in real time, with gaps to exercise the silence filler."""
     rate, channels = 48000, 2
@@ -121,7 +144,7 @@ class LoopbackFeeder:
         self.sock.settimeout(1.0)
         self.port = self.sock.getsockname()[1]
         self.src.start()
-        return ["-thread_queue_size", "1024", "-use_wallclock_as_timestamps", "1", "-f", "s16le",
+        return ["-use_wallclock_as_timestamps", "1", "-f", "s16le",
                 "-ar", str(self.src.rate), "-ac", str(self.src.channels), "-i", f"tcp://127.0.0.1:{self.port}"]
 
     def serve(self):

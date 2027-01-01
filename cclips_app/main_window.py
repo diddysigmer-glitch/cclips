@@ -93,6 +93,7 @@ class MainWindow(QMainWindow):
         nav = QWidget()
         nav.setObjectName("nav")
         nav.setFixedWidth(232)
+        self.navw = nav
         nl = QVBoxLayout(nav)
         nl.setContentsMargins(16, 18, 16, 16)
         nl.setSpacing(4)
@@ -152,7 +153,9 @@ class MainWindow(QMainWindow):
         col = QVBoxLayout()
         col.setContentsMargins(26, 20, 26, 20)
         col.setSpacing(14)
+        self.col = col
         top = QHBoxLayout()
+        top.setContentsMargins(0, 0, 0, 0)
         self.title = QLabel("Home")
         self.title.setObjectName("title")
         top.addWidget(self.title)
@@ -172,7 +175,9 @@ class MainWindow(QMainWindow):
         self.theme_cb.setCurrentText(settings["theme"])
         self.theme_cb.activated.connect(lambda: self._set_theme(self.theme_cb.currentText()))
         top.addWidget(self.theme_cb)
-        col.addLayout(top)
+        self.topbar = QWidget()
+        self.topbar.setLayout(top)
+        col.addWidget(self.topbar)
         self.stack = QStackedWidget()
         col.addWidget(self.stack, 1)
         h.addLayout(col, 1)
@@ -331,6 +336,7 @@ class MainWindow(QMainWindow):
         if self.stack.currentWidget() is ed and key != "editor":
             ed.stop()
         nav_key = "clips" if key == "viewer" else key
+        self._immersive(key == "viewer")
         prev = self.stack.currentWidget()
         self.stack.setCurrentWidget(self.pages[key])
         if prev is not self.pages[key] and key != "editor" and self.isVisible():
@@ -381,12 +387,18 @@ class MainWindow(QMainWindow):
         n = len(self.ctx.jobs.active())
         self.nav_btns["queue"].setText("Queue" + (f"   ({n})" if n else ""))
 
+    def _immersive(self, on: bool):
+        """While watching a clip the side menu and top bar are hidden so only the video and its controls remain."""
+        self.navw.setVisible(not on)
+        self.topbar.setVisible(not on)
+        m = 12 if on else 26
+        self.col.setContentsMargins(m, m if on else 20, m, m if on else 20)
+
     def watch_clip(self, path: str):
         if not Path(path).exists():
             return
         self.goto("viewer")
         self.pages["viewer"].show_clip(path)
-        self.title.setText(Path(path).stem)
 
     def open_in_editor(self, path: str):
         if not self.ctx.tools:
