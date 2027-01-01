@@ -50,6 +50,7 @@ class Ctx(QObject):
     gotoPage = Signal(str)
     editClip = Signal(str)
     watchClip = Signal(str)
+    releaseFiles = Signal(list)       # about to delete/replace these files: stop using them
     shareClip = Signal(str)
     clipSaved = Signal(str)
     overlayChanged = Signal(bool)

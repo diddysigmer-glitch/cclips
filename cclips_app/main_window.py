@@ -211,6 +211,7 @@ class MainWindow(QMainWindow):
         ctx.settingsChanged.connect(self.apply_settings)
         ctx.editClip.connect(self.open_in_editor)
         ctx.watchClip.connect(self.watch_clip)
+        ctx.releaseFiles.connect(self.release_files)
         ctx.shareClip.connect(self.open_in_share)
         ctx.gotoPage.connect(self._pseudo)
         ctx.action.connect(self._action)
@@ -393,6 +394,12 @@ class MainWindow(QMainWindow):
         self.topbar.setVisible(not on)
         m = 12 if on else 26
         self.col.setContentsMargins(m, m if on else 20, m, m if on else 20)
+
+    def release_files(self, paths: list):
+        self.pages["viewer"].release(paths)
+        self.pages["editor"].release(paths)
+        if self.stack.currentWidget() is self.pages["viewer"] and not self.pages["viewer"].path:
+            self.goto("clips")
 
     def watch_clip(self, path: str):
         if not Path(path).exists():
@@ -816,12 +823,18 @@ class MainWindow(QMainWindow):
         self.toast.reposition()
 
     def closeEvent(self, e):
+        """The X button hides cclips to the tray (recording keeps running). Quit from the tray menu."""
         s = self.ctx.settings
-        if not self.really_quit and s["minimize_to_tray"] and self.tray.isVisible() and self.rb:
+        if not self.really_quit and s["minimize_to_tray"]:
             e.ignore()
-            self.hide()
-            self.tray.showMessage("cclips is still running", f"Press {s['hotkey'].upper()} to save a clip. Right-click the tray icon to quit.",
-                                  QSystemTrayIcon.Information, 3000)
+            if self.tray.isVisible():
+                self.hide()
+                if not getattr(self, "_tray_tip_shown", False):
+                    self._tray_tip_shown = True
+                    self.tray.showMessage("cclips is still running in the tray", "Click the tray icon to open it again. Right-click it to quit.",
+                                          QSystemTrayIcon.Information, 3500)
+            else:
+                self.showMinimized()        # no system tray available: minimize instead of quitting
             return
         self.quit_app()
 

@@ -80,7 +80,7 @@ def diagnose(tools: Tools, path, deep=True) -> list[Issue]:
         if abs(max(starts + [info["v_start"]]) - min(starts + [info["v_start"]])) > 0.15:
             iss.append(Issue(path, "av_offset", "warn",
                              "Audio and video start at different times, so sound may be out of sync."))
-    if len(info["audio"]) > 1:
+    if len(info["audio"]) > 1 and info.get("mix_index") is None:    # clips with a Mix track already play everything
         iss.append(Issue(path, "multitrack", "info",
                          f"{len(info['audio'])} separate audio tracks. Most players and Discord only play the first, "
                          "so your mic or desktop sound may be missing when shared.",

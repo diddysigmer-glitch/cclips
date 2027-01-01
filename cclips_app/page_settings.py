@@ -195,7 +195,7 @@ class SettingsPage(QWidget):
         self.row(0, "Window when cclips opens", self.wmode, "cclips opens this way every time. Maximized fills the screen and keeps the taskbar. Full screen hides it too.", "fullscreen maximize start size")
         self.tray = Switch()
         self.tray.setChecked(s["minimize_to_tray"])
-        self.row(0, "Run in background", self.tray, "Keep running in the system tray when the window is closed, so your hotkeys keep working.", "tray close minimize")
+        self.row(0, "Run in background", self.tray, "The X button hides cclips to the system tray instead of closing it, so your hotkeys and recording keep working. Quit from the tray icon.", "tray close minimize")
         self.auto_start = Switch()
         self.auto_start.setChecked(s["start_buffer_on_launch"])
         self.row(0, "Auto-start instant replay", self.auto_start, "Start the replay buffer as soon as cclips opens.", "launch startup replay buffer instant")

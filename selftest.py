@@ -1,3 +1,4 @@
+import subprocess
 """Headless engine self-test. Uses synthetic sources, never touches your desktop.
 Run:  python selftest.py   (needs ffmpeg + ffprobe on PATH or in ./ffmpeg)"""
 import os
@@ -90,7 +91,15 @@ check("diagnose flags damaged file", any(i.severity == "error" for i in iss), [i
 
 # share prep
 pth, tmp, note = share.prepare(tools, clip, "Catbox (permanent)")
-check("share prepare mixes 2 tracks into 1", tmp and len(core.probe(tools, pth)["audio"]) == 1, note)
+ci = core.probe(tools, clip)
+check("new clip has a Mix track first and needs no share copy", ci["mix_index"] == 0 and not tmp, (ci["mix_index"], note))
+# an older clip (separate tracks only) still gets mixed into one track for sharing
+old = Path(home) / "clips" / "legacy.mp4"
+subprocess.run([tools.ffmpeg, "-y", "-loglevel", "error", "-i", str(clip), "-map", "0:v", "-map", "0:a:1", "-map", "0:a:2",
+                "-metadata:s:a:0", "title=Desktop", "-metadata:s:a:0", "handler_name=Desktop",
+                "-metadata:s:a:1", "title=Mic", "-metadata:s:a:1", "handler_name=Mic", "-c", "copy", str(old)], check=True)
+pth, tmp, note = share.prepare(tools, old, "Catbox (permanent)")
+check("share prepare mixes 2 old tracks into 1", tmp and core.probe(tools, pth)["n_audio"] == 1, note)
 
 # ---------------------------------------------------------------- v1.1 engine checks
 from cclips_app.export import Layer  # noqa: E402

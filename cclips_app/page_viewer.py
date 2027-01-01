@@ -1,14 +1,51 @@
 """Watch a clip full-size with nothing over the picture. An Edit button sits at the bottom right."""
 from __future__ import annotations
 
+import hashlib
 from pathlib import Path
 
-from PySide6.QtCore import QTimer, QUrl, Qt
+from PySide6.QtCore import QTimer, QUrl, Qt, Signal
 from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer
 from PySide6.QtMultimediaWidgets import QVideoWidget
-from PySide6.QtWidgets import QHBoxLayout, QLabel, QSlider, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QHBoxLayout, QLabel, QSlider, QStyle, QVBoxLayout, QWidget
 
+from . import core
 from .ui_common import Ctx, button
+
+
+class SeekSlider(QSlider):
+    """A slider where clicking anywhere jumps there (a plain QSlider only pages toward the click)."""
+    jumped = Signal(int)
+
+    def _val(self, e):
+        x = e.position().x() if hasattr(e, "position") else e.x()
+        return QStyle.sliderValueFromPosition(self.minimum(), self.maximum(), int(x), max(self.width(), 1))
+
+    def mousePressEvent(self, e):
+        if e.button() == Qt.LeftButton:
+            v = self._val(e)
+            self.setValue(v)
+            self.jumped.emit(v)
+            self.setSliderDown(True)
+            e.accept()
+        else:
+            super().mousePressEvent(e)
+
+    def mouseMoveEvent(self, e):
+        if self.isSliderDown():
+            v = self._val(e)
+            self.setValue(v)
+            self.jumped.emit(v)
+            e.accept()
+        else:
+            super().mouseMoveEvent(e)
+
+    def mouseReleaseEvent(self, e):
+        if self.isSliderDown():
+            self.setSliderDown(False)
+            e.accept()
+        else:
+            super().mouseReleaseEvent(e)
 
 
 def _t(ms: int) -> str:
@@ -40,9 +77,9 @@ class ViewerPage(QWidget):
         self.back = button("\u2190  Back", None, self.close_viewer, "Back to your clips (Esc)")
         self.play = button("Pause", "primary", self.toggle, "Play / pause (Space)")
         self.play.setMinimumWidth(84)
-        self.pos = QSlider(Qt.Horizontal)
+        self.pos = SeekSlider(Qt.Horizontal)
         self.pos.setRange(0, 1000)
-        self.pos.sliderMoved.connect(lambda v: self.player.setPosition(int(v / 1000 * max(self.player.duration(), 1))))
+        self.pos.jumped.connect(self._seek_to)
         self.time = QLabel("0:00 / 0:00")
         self.time.setMinimumWidth(92)
         self.vol = QSlider(Qt.Horizontal)
@@ -73,6 +110,57 @@ class ViewerPage(QWidget):
         self.player.setSource(QUrl.fromLocalFile(str(Path(path))))
         self.player.play()
         self.setFocus()
+        self._maybe_mixed_preview(path)
+
+    def _maybe_mixed_preview(self, path: str):
+        """Players only play the first audio track. Older clips keep game and mic on separate tracks, so for those a quick
+        video-copy + mixed-audio preview is made in the background and swapped in (same position) as soon as it is ready."""
+        tools = self.ctx.tools
+        if not tools:
+            return
+
+        def work(emit, cancel):
+            info = core.probe(tools, path)
+            if info.get("n_audio", len(info["audio"])) < 2 or info.get("mix_index") is not None or len(info["audio"]) < 2:
+                return None
+            st = Path(path).stat()
+            d = core.data_dir() / "preview"
+            d.mkdir(parents=True, exist_ok=True)
+            out = d / (hashlib.md5(f"{path}|{st.st_mtime_ns}|{st.st_size}".encode()).hexdigest() + ".mp4")
+            if out.exists() and out.stat().st_size > 1024:
+                return str(out)
+            n = len(info["audio"])
+            ins = "".join(f"[0:a:{a['index']}]" for a in info["audio"])
+            norm = ":normalize=0" if core.filter_has_option(tools.ffmpeg, "amix", "normalize") else ""
+            tmp = out.with_suffix(".part.mp4")
+            cmd = [tools.ffmpeg, "-hide_banner", "-loglevel", "error", "-y", "-i", path, "-filter_complex",
+                   f"{ins}amix=inputs={n}:duration=longest{norm},alimiter=limit=0.97[m]", "-map", "0:v:0", "-map", "[m]",
+                   "-c:v", "copy", "-c:a", "aac", "-b:a", "160k", "-movflags", "+faststart", str(tmp)]
+            r = core.run(cmd, timeout=900)
+            if r.returncode or not tmp.exists():
+                return None
+            tmp.replace(out)
+            for old in sorted(d.glob("*.mp4"), key=lambda x: x.stat().st_mtime)[:-20]:      # keep the cache small
+                try:
+                    old.unlink()
+                except OSError:
+                    pass
+            return str(out)
+
+        def done(res):
+            if not res or self.path != path:
+                return
+            pos, playing = self.player.position(), self.player.isPlaying()
+            self.player.setSource(QUrl.fromLocalFile(res))
+            self.player.setPosition(pos)
+            self.player.play() if playing else self.player.pause()
+
+        self.ctx.run(work, done)
+
+    def _seek_to(self, v: int):
+        d = self.player.duration()
+        if d > 0:
+            self.player.setPosition(int(v / 1000 * d))
 
     def _pos(self, ms):
         d = max(self.player.duration(), 1)
@@ -89,6 +177,13 @@ class ViewerPage(QWidget):
 
     def toggle(self):
         self.player.pause() if self.player.isPlaying() else self.player.play()
+
+    def release(self, paths):
+        """Let go of the file (Windows cannot delete a file that is still open)."""
+        if self.path and any(Path(self.path) == Path(x) for x in paths):
+            self.player.stop()
+            self.player.setSource(QUrl())
+            self.path = ""
 
     def stop(self):
         self.player.pause()
@@ -111,7 +206,9 @@ class ViewerPage(QWidget):
         elif k == Qt.Key_Escape:
             self.close_viewer()
         elif k in (Qt.Key_Left, Qt.Key_Right):
-            self.player.setPosition(max(0, self.player.position() + (5000 if k == Qt.Key_Right else -5000)))
+            d = self.player.duration()
+            t = self.player.position() + (5000 if k == Qt.Key_Right else -5000)
+            self.player.setPosition(max(0, min(t, d - 100 if d > 100 else t)))
         else:
             super().keyPressEvent(e)
 

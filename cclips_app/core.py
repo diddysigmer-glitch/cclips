@@ -14,7 +14,7 @@ from functools import lru_cache
 from pathlib import Path
 
 APP = "cclips"
-VERSION = "1.2.0"
+VERSION = "1.2.1"
 UPDATE_REPO = "diddysigmer-glitch/cclips"     # fixed: updates only ever come from this GitHub repo
 IS_WIN = sys.platform.startswith("win")
 IS_MAC = sys.platform == "darwin"
@@ -114,6 +114,7 @@ DEFAULTS = dict(
     popup_corner="top-right",   # top-right | top-left | bottom-right | bottom-left
     hold_record=False,          # one key: tap = save replay, hold = start/stop recording
     hold_ms=700,
+    mix_track=True,             # write a game+mic mixed track first so every player hears both
     prefer_gpu=True,            # use NVENC/AMF/QuickSync automatically when the encoder is still the CPU default
     recorder_prio="normal",      # CPU priority of the replay recorder: normal | above (never below: starving it makes the clip stutter)
     job_priority="below",       # CPU priority of exports and compressions: idle | below | normal
@@ -294,6 +295,9 @@ def _track_title(s: dict, i: int) -> str:
     return f"Track {i + 1}"
 
 
+MIX_TITLE = "Mix"          # first audio track cclips writes: game + mic together, so any player hears both
+
+
 def probe(tools: Tools, path) -> dict:
     r = run([tools.ffprobe, "-v", "error", "-show_format", "-show_streams", "-of", "json", str(path)])
     if r.returncode:
@@ -311,6 +315,10 @@ def probe(tools: Tools, path) -> dict:
                 fps = _f(n) / d
                 break
     dur = _f(fmt.get("duration")) or _f(v.get("duration") if v else 0)
+    all_audio = [dict(index=i, codec=s.get("codec_name", ""), start=_f(s.get("start_time")),
+                      channels=int(s.get("channels", 2) or 2), title=_track_title(s, i)) for i, s in enumerate(aud)]
+    mix_idx = next((a["index"] for a in all_audio if a["title"] == MIX_TITLE), None)
+    sep = [a for a in all_audio if a["title"] != MIX_TITLE] if mix_idx is not None and len(all_audio) > 1 else all_audio
     return dict(
         path=str(path),
         duration=dur,
@@ -322,10 +330,9 @@ def probe(tools: Tools, path) -> dict:
         vcodec=(v or {}).get("codec_name", ""),
         pix_fmt=(v or {}).get("pix_fmt", ""),
         v_start=_f((v or {}).get("start_time")),
-        audio=[dict(index=i, codec=s.get("codec_name", ""), start=_f(s.get("start_time")),
-                    channels=int(s.get("channels", 2) or 2),
-                    title=_track_title(s, i))
-               for i, s in enumerate(aud)],
+        audio=sep,
+        mix_index=mix_idx if len(sep) != len(all_audio) else None,
+        n_audio=len(all_audio),
     )
 
 

@@ -429,7 +429,7 @@ class EditorPage(QWidget):
         else:
             self.ctx.run(lambda emit, cancel: filmstrip(tools, path, info["duration"], cache), strip_done)
         for i, a in enumerate(info["audio"]):
-            self.ctx.run(lambda emit, cancel, i=i: audio_peaks(tools, path, i),
+            self.ctx.run(lambda emit, cancel, a=a: audio_peaks(tools, path, a["index"]),
                          lambda pk, i=i: self.path == path and self.tl.set_peaks(i, pk))
 
     def _shortcut(self, fn):
@@ -510,10 +510,19 @@ class EditorPage(QWidget):
         self.prev_track.blockSignals(False)
         self.mix.setEnabled(len(aud) > 1)
 
+    def release(self, paths):
+        """A file is about to be deleted: stop previewing it if it is the open clip."""
+        if self.path and any(Path(self.path) == Path(x) for x in paths):
+            self.stop()
+            self.player.setSource(QUrl())
+            self.path = ""
+            self.info = None
+
     def _preview_track(self, i):
         if i >= 0:
             try:
-                self.player.setActiveAudioTrack(i)
+                aud = self.info["audio"] if self.info else []
+                self.player.setActiveAudioTrack(aud[i]["index"] if i < len(aud) else i)
             except Exception:
                 pass
 

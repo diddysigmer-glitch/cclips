@@ -135,16 +135,29 @@ class ReplayBuffer:
             vol = int(s.get("desktop_vol" if labels[n][0] == "Desktop" else "mic_vol", 100))
             vol_f = f",volume={vol / 100:.2f}" if vol != 100 else ""
             fc.append(f"[{i}:a]aresample=48000:async=1:first_pts=0,aformat=channel_layouts=stereo{vol_f}[a{n}]")
+        names = [l for l, _ in labels]
+        mixed = len(labels) >= 2 and s.get("mix_track", True)
+        outs = [f"[a{n}]" for n in range(len(labels))]
+        if mixed:
+            for n in range(len(labels)):            # each source feeds both the Mix track and its own track
+                fc.append(f"[a{n}]asplit=2[m{n}][o{n}]")
+            outs = [f"[o{n}]" for n in range(len(labels))]
+            ins = "".join(f"[m{n}]" for n in range(len(labels)))
+            norm = ":normalize=0" if core.filter_has_option(self.tools.ffmpeg, "amix", "normalize") else ""
+            fc.append(f"{ins}amix=inputs={len(labels)}:duration=longest{norm},alimiter=limit=0.97[amix]")
+            names = [core.MIX_TITLE] + names
         cmd += ["-filter_complex", ";".join(fc), "-map", "[v]"]
-        for n in range(len(labels)):
-            cmd += ["-map", f"[a{n}]"]
+        if mixed:
+            cmd += ["-map", "[amix]"]
+        for o in outs:
+            cmd += ["-map", o]
         cmd += venc_args(s, fps, self.SEG) + ["-r", str(fps)] + fps_mode_args(self.tools.ffmpeg)
         cmd += ["-force_key_frames", f"expr:gte(t,n_forced*{self.SEG})"]
         if labels:
             cmd += ["-c:a", "aac", "-b:a", f"{int(s['audio_kbps'])}k", "-ar", "48000"]
         cmd += ["-f", "segment", "-segment_time", str(self.SEG), "-segment_format", "mpegts",
                 "-segment_start_number", "0", str(self.dir / "seg_%06d.ts")]
-        return cmd, [l for l, _ in labels]
+        return cmd, names
 
     # -- lifecycle ----------------------------------------------------------------
     def start(self):

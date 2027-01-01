@@ -7,8 +7,8 @@ import time
 from pathlib import Path
 
 from PySide6.QtCore import QMimeData, QSize, Qt, QUrl
-from PySide6.QtGui import QGuiApplication, QIcon, QPixmap
-from PySide6.QtWidgets import (QComboBox, QFileDialog, QHBoxLayout, QLabel, QLineEdit, QListWidget,
+from PySide6.QtGui import QGuiApplication, QIcon, QKeySequence, QPixmap, QShortcut
+from PySide6.QtWidgets import (QAbstractItemView, QComboBox, QFileDialog, QHBoxLayout, QLabel, QLineEdit, QListWidget,
                                QListWidgetItem, QMenu, QMessageBox, QVBoxLayout, QWidget)
 
 from . import core, theme
@@ -36,6 +36,33 @@ def library(settings) -> list[dict]:
             seen.add(it["path"])
             res.append(it)
     return res
+
+
+def delete_files(paths, log=None) -> tuple:
+    """Remove clips from disk (Recycle Bin when possible) together with their leftovers. Returns (deleted, failed)."""
+    done = failed = 0
+    for p in paths:
+        try:
+            try:
+                from send2trash import send2trash
+                send2trash(os.path.normpath(p))
+            except ImportError:
+                os.remove(p)
+            except Exception:  # noqa: BLE001  (e.g. a drive without a recycle bin)
+                os.remove(p)
+            if os.path.exists(p):
+                raise OSError("the file is still there after deleting (is another program using it?)")
+            done += 1
+        except OSError as e:
+            failed += 1
+            log and log("Delete", f"{Path(p).name}: {e}", path=p)
+            continue
+        for extra in (Path(p).with_suffix(".cclips"), Path(p).with_suffix(".srt")):
+            try:
+                extra.exists() and extra.unlink()
+            except OSError:
+                pass
+    return done, failed
 
 
 def make_thumb(tools, path: str, mtime: float) -> dict:
@@ -88,10 +115,15 @@ class ClipsPage(QWidget):
         self.list.setSpacing(4)
         self.list.setWordWrap(True)
         self.list.setUniformItemSizes(True)
+        self.list.setSelectionMode(QAbstractItemView.ExtendedSelection)     # Ctrl/Shift-click or drag for several
         self.list.setContextMenuPolicy(Qt.CustomContextMenu)
         self.list.customContextMenuRequested.connect(self.menu)
         self.list.itemDoubleClicked.connect(lambda *_: self.watch())
         self.list.currentItemChanged.connect(self._sel)
+        self.list.itemSelectionChanged.connect(self._sel)
+        self._del_key = QShortcut(QKeySequence(Qt.Key_Delete), self.list)
+        self._del_key.setContext(Qt.WidgetShortcut)
+        self._del_key.activated.connect(self.delete)
         lay.addWidget(self.list, 1)
 
         bar, bl = card()
@@ -195,17 +227,40 @@ class ClipsPage(QWidget):
             li.setHidden(not ok)
 
     # --- selection / actions
+    def sel_paths(self) -> list:
+        return [li.data(Qt.UserRole) for li in self.list.selectedItems() if not li.isHidden()]   # never act on clips hidden by the filter
+
     def cur(self) -> str | None:
-        li = self.list.currentItem()
-        return li.data(Qt.UserRole) if li else None
+        """The one selected clip, or None when nothing or several are selected."""
+        ps = self.sel_paths()
+        if len(ps) == 1:
+            return ps[0]
+        if not ps:
+            li = self.list.currentItem()
+            return li.data(Qt.UserRole) if li and li.isSelected() else None
+        return None
 
     def _sel(self, *_):
+        ps = self.sel_paths()
         p = self.cur()
         for b in self.btns:
             b.setEnabled(bool(p))
+        self.btns[-1].setEnabled(bool(ps))            # Delete works on one or many
+        self.btns[-1].setText(f"Delete {len(ps)} clips" if len(ps) > 1 else "Delete")
+        self.btns[2].setEnabled(bool(ps))             # Copy clip works on many too
+        if len(ps) > 1:
+            total = 0
+            for x in ps:
+                try:
+                    total += os.path.getsize(x)
+                except OSError:
+                    pass
+            self.lbl.setText(f"{len(ps)} clips selected")
+            self.detail.setText(f"{core.fmt_size(total)} in total. Press Delete or the red button to remove them from your folder (Recycle Bin).")
+            return
         if not p:
             self.lbl.setText("Select a clip")
-            self.detail.setText("Double-click a clip to edit it. Use Copy clip to paste the file straight into Discord or a folder.")
+            self.detail.setText("Click a clip to select it, Ctrl/Shift-click to pick several. Double-click to watch it.")
             return
         self.lbl.setText(Path(p).name)
         m = self.meta.get(p, {})
@@ -230,11 +285,11 @@ class ClipsPage(QWidget):
         p and core.reveal_in_folder(p)
 
     def copy_clip(self):
-        p = self.cur()
-        if not p:
+        ps = self.sel_paths()
+        if not ps:
             return
         md = QMimeData()
-        md.setUrls([QUrl.fromLocalFile(p)])
+        md.setUrls([QUrl.fromLocalFile(x) for x in ps])
         QGuiApplication.clipboard().setMimeData(md)
         self.ctx.toast("Clip copied. Paste it into a folder, Discord, or any chat.")
 
@@ -249,21 +304,20 @@ class ClipsPage(QWidget):
         p and self.ctx.shareClip.emit(p)
 
     def delete(self):
-        p = self.cur()
-        if not p:
+        ps = [p for p in self.sel_paths() if os.path.exists(p)]
+        if not ps:
             return
-        if QMessageBox.question(self, "Delete clip", f"Move {Path(p).name} to the recycle bin?") != QMessageBox.Yes:
+        if len(ps) == 1:
+            q = f"Delete {Path(ps[0]).name}?\n\nIt is removed from your clips folder (moved to the Recycle Bin)."
+        else:
+            names = "\n".join("  " + Path(x).name for x in ps[:8]) + (f"\n  ...and {len(ps) - 8} more" if len(ps) > 8 else "")
+            q = f"Delete these {len(ps)} clips?\n\n{names}\n\nThey are removed from your folder (moved to the Recycle Bin)."
+        if QMessageBox.question(self, "Delete clips", q) != QMessageBox.Yes:
             return
-        try:
-            try:
-                from send2trash import send2trash
-                send2trash(os.path.normpath(p))
-            except ImportError:
-                os.remove(p)
-            self.ctx.toast("Clip deleted.")
-            self.ctx.clipsChanged.emit()
-        except OSError as e:
-            self.ctx.log("Delete", str(e), path=p)
+        self.ctx.releaseFiles.emit(ps)               # the viewer / editor let go of the file first (Windows locks open files)
+        done, failed = delete_files(ps, self.ctx.log)
+        self.ctx.toast(f"Deleted {done} clip{'s' if done != 1 else ''}." + (f" {failed} could not be deleted, see Errors." if failed else ""))
+        self.ctx.clipsChanged.emit()
 
     def import_file(self):
         f, _ = QFileDialog.getOpenFileName(self, "Open a video", self.ctx.settings["output_dir"], "Video (*.mp4 *.mkv *.mov *.webm)")
@@ -275,10 +329,14 @@ class ClipsPage(QWidget):
         core.open_folder(d)
 
     def menu(self, pos):
-        if not self.cur():
+        if not self.sel_paths():
             return
         m = QMenu(self)
         for text, fn in (("Edit", self.edit), ("Show in folder", self.reveal), ("Copy clip", self.copy_clip),
                          ("Copy path", self.copy_path), ("Share link", self.share), ("Delete", self.delete)):
             m.addAction(text, fn)
+        if len(self.sel_paths()) > 1:
+            m.clear()
+            m.addAction("Copy clips", self.copy_clip)
+            m.addAction(f"Delete {len(self.sel_paths())} clips", self.delete)
         m.exec(self.list.mapToGlobal(pos))

@@ -2,6 +2,12 @@
 
 Replay-buffer clipping, a built-in editor, a target-size compressor and one-click share links, all on top of ffmpeg.
 
+## What's new in 1.2.1
+- The X button hides cclips to the tray (recording and hotkeys keep running). Quit from the tray icon.
+- New clips get a **Mix** track first (game + mic together), so any player, Discord or the built-in viewer plays both. The separate Desktop and Mic tracks are still there for the editor. Older clips get a mixed preview in the viewer automatically.
+- The viewer's seek bar jumps where you click. Arrow keys skip 5 seconds.
+- Clips page: Ctrl/Shift-click or Ctrl+A to select several, Delete key or the red button to delete them (Recycle Bin, gone from your folder).
+
 ## What's new in 1.2.0
 - **One key for clip and record:** turn on "one-key" in Settings > Hotkeys. Tap = save a clip, hold = start/stop recording.
 - **Logo pop-up** in a screen corner for 1 second when a clip is saved (off switch in Settings > Behaviour). It shows over borderless/windowed games, not over true exclusive fullscreen.
