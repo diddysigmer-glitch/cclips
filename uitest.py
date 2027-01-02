@@ -127,11 +127,23 @@ for i in range(st.cats.count()):
 
 # ---- clip, record, notifications
 win.goto("home")
-wait(lambda: False, 4)
+s["overlay"]["enabled"] = True
+wait(lambda: False, 2)
+from cclips_app import overlay as ov  # noqa: E402
+hub = win.hub
+for k in range(200):                          # made-up inputs
+    hub.log.add(time.time(), ov.demo_state(k / 20)); wait(lambda: False, 0.01)
 sent.clear()
+t_key = time.time()
 win.save_clip()
+check("the notification is up the moment the key is pressed", sent and sent[0][0] == "busy" and win.popup.isVisible() and time.time() - t_key < 0.15, f"{(time.time() - t_key) * 1000:.0f} ms")
 check("clip saved and announced", wait(lambda: any(k == "clip" for k, *_ in sent), 15), sent[:1])
 shot("popup", win.popup)
+check("the overlay is added to the clip by itself", wait(lambda: any(j.kind == "overlay" and j.status == "done" for j in win.ctx.jobs.jobs), 60), [(j.kind, j.status, j.message) for j in win.ctx.jobs.jobs])
+check("the overlay is never a window on the screen", not any("verlay" in type(x).__name__ and x.isVisible() and x is not win.pages["overlay"] for x in app.topLevelWidgets()))
+s["overlay"]["enabled"] = False
+win._key_down()
+check("one-key mode answers on key down", sent[-1][0] == "hold")
 win.toggle_record()
 check("recording start announced", wait(lambda: any(k == "rec_start" for k, *_ in sent), 5))
 wait(lambda: False, 2.2)

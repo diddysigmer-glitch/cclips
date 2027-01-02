@@ -135,6 +135,7 @@ class LoopbackFeeder:
         self.stop_ev = threading.Event()
         self.thread: threading.Thread | None = None
         self.port = 0
+        self.t0 = 0.0
 
     def prepare(self) -> list:
         self.src = _Fake(self.device) if os.environ.get("CCLIPS_FAKE_LOOPBACK") else _Wasapi(self.device)
@@ -143,8 +144,9 @@ class LoopbackFeeder:
         self.sock.listen(1)
         self.sock.settimeout(1.0)
         self.port = self.sock.getsockname()[1]
+        self.t0 = time.time()           # sample 0 of the stream is this moment; the recorder places it on its clock
         self.src.start()
-        return ["-use_wallclock_as_timestamps", "1", "-f", "s16le",
+        return ["-f", "s16le",
                 "-ar", str(self.src.rate), "-ac", str(self.src.channels), "-i", f"tcp://127.0.0.1:{self.port}"]
 
     def serve(self):
@@ -163,27 +165,27 @@ class LoopbackFeeder:
         if conn is None:
             return
         src = self.src
-        bytes_per_sec = src.rate * src.channels * 2
-        start, sent = time.time(), 0
+        rate = src.rate * src.channels * 2           # bytes per second
+        frame = src.channels * 2
+        sent = 0                                     # the stream's position; byte 0 is the moment `self.t0`
         try:
             while not self.stop_ev.is_set():
                 try:
                     data = src.q.get(timeout=0.02)
                 except queue.Empty:
-                    # nothing is playing: send silence for the time that has passed so ffmpeg's clock keeps going
-                    due = int((time.time() - start) * bytes_per_sec) - sent
-                    due -= due % (src.channels * 2)
-                    if due >= bytes_per_sec // 50:
-                        data = bytes(due)
-                    else:
-                        continue
+                    data = b""
+                behind = int((time.time() - self.t0) * rate) - sent
+                if data:
+                    if len(data) - behind > 0.15 * rate:
+                        continue                     # the device clock runs fast and has built up a lead: drop one block
+                    if behind - len(data) > 0.25 * rate:
+                        data = bytes((behind - len(data)) // frame * frame) + data       # lost blocks or a slow clock: catch up
+                elif behind > 0.08 * rate:           # nothing is playing, so Windows sends nothing: keep time with silence
+                    data = bytes(int(behind - 0.02 * rate) // frame * frame)
+                else:
+                    continue                         # just a late block, never cut into it with silence
                 conn.sendall(data)
                 sent += len(data)
-                lag = sent - int((time.time() - start) * bytes_per_sec)
-                if lag < -bytes_per_sec // 10:            # fell behind real time: pad so audio stays in sync with video
-                    pad = -lag - (-lag) % (src.channels * 2)
-                    conn.sendall(bytes(pad))
-                    sent += pad
         except OSError:
             pass
         finally:

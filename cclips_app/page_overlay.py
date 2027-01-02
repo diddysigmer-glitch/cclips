@@ -1,15 +1,123 @@
-"""Overlay settings: keyboard / mouse / controller overlays and combo definitions."""
+"""Overlays page: a live preview of what clips will look like, and every option for keyboard, mouse and controller."""
 from __future__ import annotations
 
-from PySide6.QtCore import Qt
-from PySide6.QtGui import QColor, QGuiApplication
-from PySide6.QtWidgets import (QColorDialog, QComboBox, QGridLayout, QHBoxLayout, QHeaderView, QLabel,
-                               QLineEdit, QTableWidget, QTableWidgetItem,
-                               QVBoxLayout, QWidget)
+import time
+
+from PySide6.QtCore import QPointF, QRectF, Qt, QTimer
+from PySide6.QtGui import QColor, QLinearGradient, QPainter, QPainterPath, QPixmap, QPolygonF
+from PySide6.QtWidgets import (QColorDialog, QComboBox, QGridLayout, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QSizePolicy,
+                               QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
 
 from . import theme
-from .overlay import ANCHORS
-from .ui_common import Ctx, button, card, muted, Slider, SliderField, SmoothScrollArea, Switch
+from .inputs import VK
+from .overlay import ANCHORS, LAYOUTS, PADS, OverlayRenderer, demo_state, wanted_keys
+from .ui_common import Ctx, Seg, SliderField, SmoothScrollArea, Switch, button, card, muted
+
+
+class Preview(QWidget):
+    """A 16:9 stand-in for a clip with the overlay on top, drawn by the same code that draws it into clips."""
+
+    def __init__(self, ctx: Ctx):
+        super().__init__()
+        self.ctx, self.live, self.rd = ctx, False, None
+        p = QSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
+        p.setHeightForWidth(True)
+        self.setSizePolicy(p)
+        self.setMinimumWidth(480)
+        self.timer = QTimer(self)
+        self.timer.setInterval(16)
+        self.timer.timeout.connect(self._tick)
+        self.scene = QPixmap()
+        self.reload()
+
+    def hasHeightForWidth(self):
+        return True
+
+    def heightForWidth(self, w):
+        return min(int(w * 9 / 16), 440)
+
+    def sizeHint(self):
+        from PySide6.QtCore import QSize
+        return QSize(900, 506)
+
+    def reload(self):
+        self.rd = OverlayRenderer(self.ctx.settings["overlay"])
+        self.update()
+
+    def showEvent(self, e):
+        super().showEvent(e)
+        self.timer.start()
+
+    def hideEvent(self, e):
+        self.timer.stop()
+        super().hideEvent(e)
+
+    def _tick(self):
+        now = time.time()
+        self.rd.step(now, self.ctx.hub.state if self.live else demo_state(now % 1000))
+        self.update()
+
+    def _backdrop(self, w: int, h: int) -> QPixmap:
+        """A quiet made-up game scene, so you can judge contrast and size."""
+        pm = QPixmap(w, h)
+        p = QPainter(pm)
+        p.setRenderHint(QPainter.Antialiasing)
+        g = QLinearGradient(0, 0, 0, h)
+        for at, c in ((0, "#22375c"), (.45, "#8a6f86"), (.58, "#e0a079"), (.6, "#3d4a3f"), (1, "#1b241e")):
+            g.setColorAt(at, QColor(c))
+        p.fillRect(0, 0, w, h, g)
+        p.setPen(Qt.NoPen)
+        p.setBrush(QColor("#ffe2b8"))
+        p.drawEllipse(QPointF(w * .66, h * .5), h * .07, h * .07)
+        for col, base, peaks in (("#4c4a63", .6, (.0, .46, .12, .36, .25, .5, .4, .3, .55, .48, .7, .38, .85, .5, 1, .4)),
+                                 ("#2c3538", .66, (.0, .56, .1, .5, .22, .6, .36, .47, .5, .6, .62, .52, .8, .6, .92, .49, 1, .57))):
+            pts = [QPointF(0, h * base)] + [QPointF(w * peaks[i], h * peaks[i + 1]) for i in range(0, len(peaks), 2)] + [QPointF(w, h * base)]
+            p.setBrush(QColor(col))
+            p.drawPolygon(QPolygonF(pts))
+            p.drawRect(QRectF(0, h * base - 1, w, h * .06))
+        p.setPen(QColor(255, 255, 255, 190))
+        c = QPointF(w / 2, h / 2)
+        for dx, dy in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+            p.drawLine(c + QPointF(dx * h * .008, dy * h * .008), c + QPointF(dx * h * .022, dy * h * .022))
+        p.end()
+        return pm
+
+    def paintEvent(self, _):
+        r = QRectF(self.rect())
+        w = min(r.width(), r.height() * 16 / 9)
+        h = w * 9 / 16
+        box = QRectF((r.width() - w) / 2, 0, w, h)
+        dpr = self.devicePixelRatioF()
+        want = (max(int(w * dpr), 2), max(int(h * dpr), 2))
+        if (self.scene.width(), self.scene.height()) != want:
+            self.scene = self._backdrop(*want)
+        p = QPainter(self)
+        p.setRenderHints(QPainter.Antialiasing | QPainter.SmoothPixmapTransform)
+        path = QPainterPath()
+        path.addRoundedRect(box, 16, 16)
+        p.setClipPath(path)
+        p.drawPixmap(box, self.scene, QRectF(self.scene.rect()))
+        k = w / 1920
+        op = self.ctx.settings["overlay"].get("opacity", 92) / 100
+        for g, x, y in self.rd.place(1920, 1080):
+            pm = QPixmap(max(int(g["w"] * k * dpr), 1), max(int(g["h"] * k * dpr), 1))
+            pm.fill(Qt.transparent)
+            q = QPainter(pm)
+            q.scale(k * dpr, k * dpr)
+            self.rd.paint(q, g)
+            q.end()
+            p.setOpacity(op)
+            p.drawPixmap(QRectF(box.x() + x * k, box.y() + y * k, g["w"] * k, g["h"] * k), pm, QRectF(pm.rect()))
+        p.setOpacity(1)
+        if not self.ctx.settings["overlay"]["enabled"]:
+            t = "PREVIEW  \u00b7  overlay is off"
+            p.setPen(Qt.NoPen)
+            p.setBrush(QColor(0, 0, 0, 150))
+            fw = p.fontMetrics().horizontalAdvance(t) + 24
+            tag = QRectF(box.center().x() - fw / 2, box.y() + 12, fw, 26)
+            p.drawRoundedRect(tag, 13, 13)
+            p.setPen(QColor("#ffffff"))
+            p.drawText(tag, Qt.AlignCenter, t)
 
 
 class OverlayPage(QWidget):
@@ -22,6 +130,7 @@ class OverlayPage(QWidget):
         outer.setContentsMargins(0, 0, 0, 0)
         scroll = SmoothScrollArea()
         scroll.setWidgetResizable(True)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         holder = QWidget()
         col = QVBoxLayout(holder)
         col.setContentsMargins(0, 0, 10, 0)
@@ -29,84 +138,114 @@ class OverlayPage(QWidget):
         scroll.setWidget(holder)
         outer.addWidget(scroll)
 
-        c, l = card("Input overlays")
-        l.addWidget(muted("Shows your keys, mouse and controller on screen, plus combo callouts, so viewers can see what you are pressing. "
-                          "The overlay is click-through and sits on top of your games. It is recorded with your clips when you capture a whole display "
-                          "(not when you capture a single window, and not in exclusive-fullscreen games that block overlays; use borderless fullscreen)."))
+        c, l = card()
         row = QHBoxLayout()
-        self.enabled = Switch("Show overlay")
-        self.enabled.setChecked(o["enabled"])
-        self.preview = button("Preview with sample input", None, self.toggle_preview)
-        row.addWidget(self.enabled)
-        row.addStretch(1)
-        row.addWidget(self.preview)
+        self.enabled = Switch("Add the overlay to my clips")
+        self.enabled.setChecked(bool(o["enabled"]))
+        row.addWidget(self.enabled, 1)
+        row.addWidget(QLabel("Preview"))
+        self.source = Seg([("Demo", False), ("My inputs", True)], False)
+        self.source.changed.connect(self._source)
+        row.addWidget(self.source)
         l.addLayout(row)
-        row = QHBoxLayout()
-        self.kb = Switch("Keyboard")
-        self.ms = Switch("Mouse")
-        self.pad = Switch("Controller")
-        self.hist = Switch("Input history")
-        self.cmb = Switch("Combo callouts")
-        for cb, v in ((self.kb, o["keyboard"]), (self.ms, o["mouse"]), (self.pad, o["controller"]), (self.hist, o["show_history"]), (self.cmb, o["show_combos"])):
-            cb.setChecked(v)
-            row.addWidget(cb)
-        row.addStretch(1)
-        l.addLayout(row)
-        l.addWidget(muted("Controller: Xbox-compatible pads (XInput) on Windows. PlayStation and Switch pads work through Steam Input or DS4Windows."))
+        l.addWidget(muted("You never see the overlay while you play. cclips notes your inputs and draws them into the finished clip, in any capture mode, "
+                          "even in exclusive fullscreen. The clip is saved right away and the overlay is added in the background (see Queue)."))
+        self.preview = Preview(ctx)
+        l.addWidget(self.preview)
+        self.note = muted("")
+        self.note.hide()
+        l.addWidget(self.note)
         col.addWidget(c)
 
-        c, l = card("Keyboard keys to show")
+        two = QHBoxLayout()
+        two.setSpacing(14)
+        col.addLayout(two)
+
+        # ---- keyboard and mouse
+        c, l = card("Keyboard and mouse")
+        row = QHBoxLayout()
+        self.kb, self.ms = Switch("Keyboard"), Switch("Mouse")
+        row.addWidget(self.kb)
+        row.addWidget(self.ms)
+        row.addStretch(1)
+        l.addLayout(row)
+        g = self._grid(l)
+        self.layout_cb = self._combo([(n, n) for n in LAYOUTS], o["key_layout"])
         self.keys = QLineEdit(o["keys"])
         self.keys.setPlaceholderText("W,A,S,D,SHIFT,CTRL,SPACE,E,Q")
-        l.addWidget(self.keys)
-        l.addWidget(muted("Comma-separated. Use letters, digits, F1 to F12, SHIFT, CTRL, ALT, SPACE, TAB, ENTER, ESC, UP, DOWN, LEFT, RIGHT. "
-                          "You can add LMB and RMB here too to show mouse clicks as keys."))
-        col.addWidget(c)
+        self.pos = self._combo([(a, a) for a in ANCHORS], o["position"])
+        self.scale = SliderField(50, 250, int(o["scale"]), 5, suffix="%", width=0)
+        self.keys_lbl = QLabel("Keys")
+        for r, (t, w) in enumerate((("Layout", self.layout_cb), (self.keys_lbl, self.keys), ("Position", self.pos), ("Size", self.scale))):
+            g.addWidget(t if isinstance(t, QLabel) else QLabel(t), r, 0)
+            g.addWidget(w, r, 1)
+        self.keys_note = muted("")
+        l.addWidget(self.keys_note)
+        self.move, self.cps = Switch("Mouse movement"), Switch("Clicks per second")
+        row = QHBoxLayout()
+        row.addWidget(self.move)
+        row.addWidget(self.cps)
+        row.addStretch(1)
+        l.addLayout(row)
+        l.addStretch(1)
+        two.addWidget(c, 1)
 
-        c, l = card("Layout")
-        g = QGridLayout()
-        g.setColumnStretch(1, 1)
-        g.setVerticalSpacing(9)
-        self.pos = QComboBox()
-        self.pos.addItems(ANCHORS)
-        self.pos.setCurrentText(o["position"])
-        self.margin = SliderField(width=0)
-        self.margin.setRange(0, 400)
-        self.margin.setSuffix(" px")
-        self.margin.setValue(int(o["margin"]))
-        self.screen = QComboBox()
-        for i, sc in enumerate(QGuiApplication.screens()):
-            self.screen.addItem(f"Display {i + 1}", i)
-        self.screen.setCurrentIndex(min(int(o["screen"]), max(self.screen.count() - 1, 0)))
-        self.scale = Slider(Qt.Horizontal)
-        self.scale.setRange(50, 250)
-        self.scale.setValue(int(o["scale"]))
-        self.scale_lbl = QLabel(f"{o['scale']}%")
-        self.opacity = Slider(Qt.Horizontal)
-        self.opacity.setRange(30, 100)
-        self.opacity.setValue(int(o["opacity"]))
-        self.opacity_lbl = QLabel(f"{o['opacity']}%")
-        self.accent = button("Overlay color...", None, self.pick_color)
-        self.accent_reset = button("Use theme color", None, self.reset_color)
-        rows = [("Position", self.pos), ("Margin", self.margin), ("Display", self.screen),
-                ("Size", self._pair(self.scale, self.scale_lbl)), ("Opacity", self._pair(self.opacity, self.opacity_lbl)),
-                ("Highlight", self._pair(self.accent, self.accent_reset))]
-        for r, (t, w) in enumerate(rows):
+        # ---- controller
+        c, l = card("Controller")
+        row = QHBoxLayout()
+        self.pad, self.pct = Switch("Controller"), Switch("Trigger percentage")
+        row.addWidget(self.pad)
+        row.addWidget(self.pct)
+        row.addStretch(1)
+        l.addLayout(row)
+        g = self._grid(l)
+        self.skin = self._combo(PADS, o["pad_skin"])
+        self.pad_pos = self._combo([(a, a) for a in ANCHORS], o["pad_position"])
+        self.pad_scale = SliderField(50, 250, int(o["pad_scale"]), 5, suffix="%", width=0)
+        for r, (t, w) in enumerate((("Design", self.skin), ("Position", self.pad_pos), ("Size", self.pad_scale))):
             g.addWidget(QLabel(t), r, 0)
             g.addWidget(w, r, 1)
-        l.addLayout(g)
-        col.addWidget(c)
+        l.addWidget(muted("The design only changes the look, so you can show any controller with any of them. Xbox pads and anything that acts like one work "
+                          "as is. PS4 and PS5 pads are read directly, by cable or Bluetooth. A PS3 pad needs a driver that makes it act like an Xbox pad."))
+        l.addStretch(1)
+        two.addWidget(c, 1)
 
+        # ---- look
+        c, l = card("Look")
+        g = self._grid(l)
+        self.opacity = SliderField(30, 100, int(o["opacity"]), 1, suffix="%", width=0)
+        self.margin = SliderField(0, 300, int(o["margin"]), 2, suffix=" px", width=0)
+        w = QWidget()
+        h = QHBoxLayout(w)
+        h.setContentsMargins(0, 0, 0, 0)
+        h.addWidget(button("Choose colour...", None, self.pick_color))
+        h.addWidget(button("Use theme colour", None, self.reset_color))
+        h.addStretch(1)
+        for r, (t, x) in enumerate((("Opacity", self.opacity), ("Distance from edge", self.margin), ("Highlight", w))):
+            g.addWidget(QLabel(t), r, 0)
+            g.addWidget(x, r, 1)
+        row = QHBoxLayout()
+        self.hist, self.cmb = Switch("Input history"), Switch("Combo callouts")
+        self.recs, self.clean = Switch("Also in full recordings"), Switch("Keep a copy without the overlay")
+        for x in (self.hist, self.cmb, self.recs, self.clean):
+            row.addWidget(x)
+        row.addStretch(1)
+        l.addLayout(row)
+        col.addWidget(c)
+        for sw, key in ((self.kb, "keyboard"), (self.ms, "mouse"), (self.pad, "controller"), (self.move, "mouse_move"), (self.cps, "show_cps"), (self.pct, "trigger_pct"),
+                        (self.hist, "show_history"), (self.cmb, "show_combos"), (self.recs, "recordings"), (self.clean, "keep_clean")):
+            sw.setChecked(bool(o[key]))
+
+        # ---- combos
         c, l = card("Combos")
-        l.addWidget(muted("When you press a sequence within the time window, the overlay flashes its name and counts repeats (Hadouken x3). "
-                          "Sequence = comma-separated presses. Tokens: keys (W, SPACE, CTRL), mouse (LMB, RMB, MMB, WHEELUP, WHEELDOWN), "
-                          "controller (A B X Y LB RB LT RT UP DOWN LEFT RIGHT START BACK). Use + for a chord like CTRL+C. "
-                          "Arrow keys and the D-pad share the same tokens, so one combo works for both."))
+        l.addWidget(muted("Press a sequence within the time window and its name pops up, with a counter when you repeat it. Separate steps with commas. Use keys "
+                          "(W, SPACE, CTRL), mouse (LMB, RMB, MMB, WHEELUP, WHEELDOWN) or controller (A B X Y LB RB LT RT UP DOWN LEFT RIGHT START BACK). "
+                          "CTRL+C means both at once."))
         self.table = QTableWidget(0, 3)
         self.table.setHorizontalHeaderLabels(["Name", "Sequence", "Window (ms)"])
         self.table.verticalHeader().hide()
         self.table.horizontalHeader().setSectionResizeMode(1, QHeaderView.Stretch)
-        self.table.setMinimumHeight(180)
+        self.table.setMinimumHeight(170)
         for cdef in o["combos"]:
             self._add_row(cdef["name"], cdef["seq"], cdef["window"])
         l.addWidget(self.table)
@@ -119,32 +258,64 @@ class OverlayPage(QWidget):
         col.addStretch(1)
 
         self._loading = False
-        for w in (self.enabled, self.kb, self.ms, self.pad, self.hist, self.cmb):
+        for w in (self.enabled, self.kb, self.ms, self.pad, self.move, self.cps, self.pct, self.hist, self.cmb, self.recs, self.clean):
             w.toggled.connect(self.changed)
-        self.keys.editingFinished.connect(self.changed)
-        self.pos.currentIndexChanged.connect(self.changed)
-        self.screen.currentIndexChanged.connect(self.changed)
-        self.margin.valueChanged.connect(self.changed)
-        self.scale.valueChanged.connect(lambda v: (self.scale_lbl.setText(f"{v}%"), self.changed()))
-        self.opacity.valueChanged.connect(lambda v: (self.opacity_lbl.setText(f"{v}%"), self.changed()))
+        for w in (self.layout_cb, self.pos, self.skin, self.pad_pos):
+            w.currentIndexChanged.connect(self.changed)
+        for w in (self.scale, self.pad_scale, self.opacity, self.margin):
+            w.valueChanged.connect(self.changed)
+        self.keys.textEdited.connect(self.changed)
         self.table.itemChanged.connect(self.changed)
-        self._preview = False
+        ctx.themeChanged.connect(self.preview.reload)
+        self._keys_row()
 
-    def _pair(self, a, b):
-        w = QWidget()
-        h = QHBoxLayout(w)
-        h.setContentsMargins(0, 0, 0, 0)
-        h.addWidget(a, 1)
-        h.addWidget(b)
-        return w
+    # ------------------------------------------------------------------ small helpers
+    @staticmethod
+    def _grid(l):
+        g = QGridLayout()
+        g.setColumnStretch(1, 1)
+        g.setVerticalSpacing(9)
+        g.setHorizontalSpacing(14)
+        l.addLayout(g)
+        return g
+
+    @staticmethod
+    def _combo(items, cur):
+        cb = QComboBox()
+        for t, v in items:
+            cb.addItem(t, v)
+        cb.setCurrentIndex(max(cb.findData(cur), 0))
+        return cb
+
+    def _keys_row(self):
+        custom = self.layout_cb.currentData() == "Custom"
+        self.keys.setVisible(custom)
+        self.keys_lbl.setVisible(custom)
+        bad = [k for k in wanted_keys(self.ctx.settings["overlay"]) if k not in VK] if custom else []
+        self.keys_note.setText(("cclips does not know these keys: " + ", ".join(bad)) if bad else
+                               "Only the keys shown here are ever read. Anything else you type is ignored, and inputs are never written to disk.")
+
+    def _source(self, live):
+        self.preview.live = bool(live)
+        self.ctx.overlayChanged.emit(self.preview.live and self.isVisible())
+        self.note.setVisible(bool(live))
+        self.note.setText("Press keys, move the mouse or use your controller." + (f" Mouse movement and PlayStation pads are not available: {self.ctx.hub.error()}" if self.ctx.hub.error() else ""))
+
+    def showEvent(self, e):
+        super().showEvent(e)
+        self.ctx.overlayChanged.emit(self.preview.live)
+
+    def hideEvent(self, e):
+        super().hideEvent(e)
+        self.ctx.overlayChanged.emit(False)
 
     def _add_row(self, name, seq, window):
-        self._loading = True
+        was, self._loading = self._loading, True
         r = self.table.rowCount()
         self.table.insertRow(r)
         for c, v in enumerate((name, seq, str(window))):
             self.table.setItem(r, c, QTableWidgetItem(v))
-        self._loading = False
+        self._loading = was
 
     def remove_row(self):
         r = self.table.currentRow()
@@ -153,8 +324,7 @@ class OverlayPage(QWidget):
             self.changed()
 
     def pick_color(self):
-        cur = self.ctx.settings["overlay"].get("accent") or theme.current["accent"]
-        c = QColorDialog.getColor(QColor(cur), self, "Overlay highlight color")
+        c = QColorDialog.getColor(QColor(self.ctx.settings["overlay"].get("accent") or theme.current["accent"]), self, "Overlay highlight colour")
         if c.isValid():
             self.ctx.settings["overlay"]["accent"] = c.name()
             self.changed()
@@ -163,29 +333,22 @@ class OverlayPage(QWidget):
         self.ctx.settings["overlay"]["accent"] = ""
         self.changed()
 
-    def toggle_preview(self):
-        self._preview = not self._preview
-        self.preview.setText("Stop preview" if self._preview else "Preview with sample input")
-        self.changed()
-
     def changed(self, *_):
         if self._loading:
             return
         o = self.ctx.settings["overlay"]
-        o.update(enabled=self.enabled.isChecked(), keyboard=self.kb.isChecked(), mouse=self.ms.isChecked(),
-                 controller=self.pad.isChecked(), show_history=self.hist.isChecked(), show_combos=self.cmb.isChecked(),
-                 keys=self.keys.text(), position=self.pos.currentText(), margin=self.margin.value(),
-                 screen=int(self.screen.currentData() or 0), scale=self.scale.value(), opacity=self.opacity.value())
+        o.update(enabled=self.enabled.isChecked(), keyboard=self.kb.isChecked(), mouse=self.ms.isChecked(), controller=self.pad.isChecked(),
+                 show_history=self.hist.isChecked(), show_combos=self.cmb.isChecked(), key_layout=self.layout_cb.currentData(), keys=self.keys.text(),
+                 position=self.pos.currentData(), pad_position=self.pad_pos.currentData(), margin=self.margin.value(), scale=self.scale.value(),
+                 pad_scale=self.pad_scale.value(), pad_skin=self.skin.currentData(), opacity=self.opacity.value(), trigger_pct=self.pct.isChecked(),
+                 mouse_move=self.move.isChecked(), show_cps=self.cps.isChecked(), recordings=self.recs.isChecked(), keep_clean=self.clean.isChecked())
         combos = []
         for r in range(self.table.rowCount()):
-            name = (self.table.item(r, 0).text() if self.table.item(r, 0) else "").strip()
-            seq = (self.table.item(r, 1).text() if self.table.item(r, 1) else "").strip()
-            try:
-                win = int((self.table.item(r, 2).text() if self.table.item(r, 2) else "700").strip())
-            except ValueError:
-                win = 700
+            name, seq, win = ((self.table.item(r, c).text() if self.table.item(r, c) else "").strip() for c in range(3))
             if name and seq:
-                combos.append(dict(name=name, seq=seq, window=win))
+                combos.append(dict(name=name, seq=seq, window=int(win) if win.isdigit() else 700))
         o["combos"] = combos
         self.ctx.settings.save()
-        self.ctx.overlayChanged.emit(self._preview)
+        self._keys_row()
+        self.preview.reload()
+        self.ctx.overlayChanged.emit(self.preview.live and self.isVisible())

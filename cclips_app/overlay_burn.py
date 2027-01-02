@@ -1,0 +1,143 @@
+"""Draws the recorded inputs into a finished clip. The clip is saved clean and at once; this runs afterwards as a queue job."""
+from __future__ import annotations
+
+import os
+import subprocess
+import tempfile
+import threading
+import time
+from pathlib import Path
+
+from PySide6.QtGui import QImage, QPainter
+
+from . import core, export
+from .inputs import EMPTY, InputLog
+from .overlay import OverlayRenderer
+
+
+def has_input(log: InputLog) -> bool:
+    """False when nothing was pressed: then there is nothing worth drawing."""
+    return any(s[0] or s[3] or s[4]["on"] for s in log.s)
+
+
+def burn(tools, src: str, t0: float, log: InputLog, cfg: dict, progress=lambda f: None, cancel: threading.Event | None = None,
+         quality: int = 18, keep_clean: bool = False) -> dict:
+    """`t0` is the wall clock time of the clip's first frame. Replaces `src` when done; on any problem the clean clip stays."""
+    cancel = cancel or threading.Event()
+    src_p = Path(src)
+    info = core.probe(tools, src)
+    W, H, dur = info["width"], info["height"], info["duration"]
+    fps = min(info["fps"], 60.0)
+    fps = round(fps) if abs(fps - round(fps)) < 0.02 else fps
+    rd = OverlayRenderer(cfg, H / 1080)
+    spots = rd.place(W, H)
+    if not spots:
+        return dict(size=src_p.stat().st_size)
+    aw, ah = max(g["w"] for g, _, _ in spots), sum(g["h"] for g, _, _ in spots)          # all groups travel in one picture, stacked
+    codec = info["vcodec"] if info["vcodec"] in export.ENCODERS else "h264"
+    enc = export.resolve_encoder(tools.ffmpeg, codec, "auto", prefer_hw=True)
+    ext = src_p.suffix.lower()
+    op = max(min(cfg.get("opacity", 92), 100), 10) / 100
+    fade = f"colorchannelmixer=rr={op}:gg={op}:bb={op}:aa={op}," if op < 1 else ""        # premultiplied, so every channel
+    chain, cur, y = [f"[1:v]{fade}scale=out_color_matrix=bt709:out_range=tv,format=yuva420p,split={len(spots)}" + "".join(f"[s{i}]" for i in range(len(spots)))], "0:v", 0
+    for i, (g, x, top) in enumerate(spots):
+        chain.append(f"[s{i}]crop={g['w']}:{g['h']}:0:{y}[g{i}]")
+        chain.append(f"[{cur}][g{i}]overlay={x}:{top}:alpha=premultiplied:eof_action=repeat:format=yuv420[o{i}]")
+        cur, y = f"o{i}", y + g["h"]
+    titles = {a["index"]: a["title"] for a in info["audio"]}
+    if info.get("mix_index") is not None:
+        titles[info["mix_index"]] = core.MIX_TITLE
+    fd, tmp = tempfile.mkstemp(prefix=".cclips_ov_", suffix=ext, dir=src_p.parent)          # hidden until it is complete
+    os.close(fd)
+    cmd = [tools.ffmpeg, "-hide_banner", "-loglevel", "error", "-nostats", "-y", "-i", src, "-f", "rawvideo", "-pix_fmt", "rgba",
+           "-video_size", f"{aw}x{ah}", "-framerate", str(fps), "-i", "pipe:0", "-filter_complex", ";".join(chain), "-map", f"[{cur}]", "-map", "0:a?"]
+    cmd += export.video_args(enc, codec, "fast", "crf", max(quality - 1, 12), 0, ext.lstrip(".")) + ["-c:a", "copy", "-t", f"{dur:.3f}"]
+    for i, t in titles.items():
+        cmd += [f"-metadata:s:a:{i}", f"title={t}", f"-metadata:s:a:{i}", f"handler_name={t}"]
+    cmd += (["-movflags", "+faststart"] if ext == ".mp4" else []) + (["-threads", str(export.THREADS)] if export.THREADS else []) + [tmp]
+    try:
+        with tempfile.TemporaryFile() as err:
+            pr = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=err, creationflags=core.NOWIN | core.prio_flags(export.PRIORITY))
+            core.lower_priority(pr, export.PRIORITY)
+            img, last, data = QImage(aw, ah, QImage.Format_RGBA8888_Premultiplied), None, b""
+            warm = t0 - 1.5                                        # run in, so history and combos from just before the clip are right
+            while warm < t0:
+                rd.step(warm, log.at(warm) or EMPTY)
+                warm += 1 / 60
+            n, total = 0, int(dur * fps) + 2
+            seen = log.t[0] if log.t else 0.0
+            idx = 0
+            try:
+                while n < total:
+                    if cancel.is_set():
+                        pr.kill()
+                        raise export.Cancelled()
+                    t = t0 + n / fps
+                    # every change since the last frame counts, so a tap shorter than one frame still shows
+                    while idx < len(log.t) and log.t[idx] <= t:
+                        if log.t[idx] > max(t0, seen):
+                            rd.step(log.t[idx], log.s[idx])
+                        idx += 1
+                    held = log.at(t) or EMPTY
+                    rd.step(t, (held[0], held[1], held[2], 0, held[4]))
+                    sig = rd.signature()
+                    if sig != last:
+                        img.fill(0)
+                        p = QPainter(img)
+                        top = 0
+                        for g, _x, _y in spots:
+                            p.save()
+                            p.translate(0, top)
+                            p.setClipRect(0, 0, g["w"], g["h"])
+                            rd.paint(p, g)
+                            p.restore()
+                            top += g["h"]
+                        p.end()
+                        data, last = bytes(img.constBits()), sig
+                    pr.stdin.write(data)
+                    n += 1
+                    if n % 15 == 0:
+                        progress(min(n / total, 0.99))
+                pr.stdin.close()
+            except (BrokenPipeError, OSError):
+                pass
+            finally:
+                try:
+                    pr.stdin.close()
+                except OSError:
+                    pass
+            code = pr.wait()
+            err.seek(0)
+            log_txt = err.read().decode("utf-8", "replace").strip()
+        new = core.probe(tools, tmp) if code == 0 else None
+        if not new or abs(new["duration"] - dur) > max(0.5, dur * 0.02) or new["n_audio"] != info["n_audio"]:
+            raise RuntimeError("The overlay could not be added, so your clip stays as it was. " + log_txt[-300:])
+        out = src_p
+        if keep_clean:
+            out = _free(src_p.with_name(f"{src_p.stem} (overlay){src_p.suffix}"))
+            os.replace(tmp, out)
+        else:
+            for k in range(8):
+                try:
+                    os.replace(tmp, src_p)
+                    break
+                except OSError:                                    # open in a player right now
+                    if k == 7:
+                        out = _free(src_p.with_name(f"{src_p.stem} (overlay){src_p.suffix}"))
+                        os.replace(tmp, out)
+                    time.sleep(0.5)
+        progress(1.0)
+        return dict(size=out.stat().st_size, out=str(out))
+    finally:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+
+
+def _free(p: Path) -> Path:
+    n, q = 2, p
+    while q.exists():
+        q = p.with_name(f"{p.stem} {n}{p.suffix}")
+        n += 1
+    return q

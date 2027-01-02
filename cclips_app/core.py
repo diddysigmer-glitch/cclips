@@ -14,8 +14,10 @@ from functools import lru_cache
 from pathlib import Path
 
 APP = "cclips"
-VERSION = "1.3.0"
+VERSION = "1.4.0"
 UPDATE_REPO = "diddysigmer-glitch/cclips"     # fixed: updates only ever come from this GitHub repo
+# Discord Rich Presence: the Application ID from https://discord.com/developers/applications. Put yours here to switch it on for everyone.
+DISCORD_APP_ID = "1588821967300067454"
 IS_WIN = sys.platform.startswith("win")
 IS_MAC = sys.platform == "darwin"
 NOWIN = getattr(subprocess, "CREATE_NO_WINDOW", 0) if IS_WIN else 0
@@ -118,7 +120,10 @@ DEFAULTS = dict(
     popup_corner="top-right",   # top-right | top-left | bottom-right | bottom-left
     hold_record=False,          # one key: tap = save replay, hold = start/stop recording
     hold_ms=700,
-    schema=3,
+    schema=4,
+    discord=False,              # Discord Rich Presence
+    discord_app_id="",          # your own application ID ("" = the built-in one)
+    discord_game=False,         # also show the name of the game
     mix_track=True,             # write a game+mic mixed track first so every player hears both
     prefer_gpu=True,            # use NVENC/AMF/QuickSync automatically when the encoder is still the CPU default
     recorder_prio="auto",       # CPU priority of the recorder: auto | normal | above (never below: starving it makes the clip stutter)
@@ -127,8 +132,9 @@ DEFAULTS = dict(
     auto_install_updates=False,
     overlay=dict(
         enabled=False, keyboard=True, mouse=True, controller=True,
-        keys="W,A,S,D,SHIFT,CTRL,SPACE,E,Q,R,F", position="Bottom left", margin=28, screen=0,
-        scale=100, opacity=92, show_history=True, show_combos=True, accent="",
+        key_layout="WASD", keys="W,A,S,D,SHIFT,CTRL,SPACE,E,Q,R,F", position="Bottom left", margin=28,
+        pad_skin="auto", pad_position="Bottom right", pad_scale=100, trigger_pct=True, mouse_move=True, show_cps=True,
+        scale=100, opacity=92, show_history=True, show_combos=True, accent="", recordings=True, keep_clean=False,
         combos=[dict(name="Quick combo", seq="LMB,LMB,RMB", window=900),
                 dict(name="Hadouken", seq="DOWN,RIGHT,A", window=700)],
     ),
@@ -171,6 +177,10 @@ class Settings(dict):
             if int(self.get("popup_ms", 1000)) == 1000:
                 self["popup_ms"] = 2600
             self["schema"] = 3
+        if saved and int(saved.get("schema", 0)) < 4:      # 1.4: the overlay moved from the screen into the clips, with real layouts
+            if self["overlay"].get("keys") != DEFAULTS["overlay"]["keys"]:
+                self["overlay"]["key_layout"] = "Custom"
+            self["schema"] = 4
             self.save()
 
     def save(self):

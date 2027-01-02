@@ -30,8 +30,9 @@ def norm_key(key) -> str:
 
 
 class Binding:
-    def __init__(self, combo: frozenset, on_press=None, on_tap=None, on_hold=None):
+    def __init__(self, combo: frozenset, on_press=None, on_tap=None, on_hold=None, on_down=None):
         self.combo, self.on_press, self.on_tap, self.on_hold = combo, on_press, on_tap, on_hold
+        self.on_down = on_down             # right away, before it is known whether this is a tap or a hold
         self.active = False
         self.timer: threading.Timer | None = None
         self.held_fired = False
@@ -58,6 +59,7 @@ class KeyTracker:
                     b.timer = self._timer(self.hold_s, self._fire_hold, (b,))
                     b.timer.daemon = True
                     b.timer.start()
+                    b.on_down and b.on_down()
                 elif b.on_press:
                     b.on_press()
 
@@ -95,7 +97,7 @@ class HotkeyManager:
             from pynput import keyboard
             tr = KeyTracker(hold_ms / 1000.0)
             if hold:       # one key: tap saves a clip, hold starts/stops a recording
-                tr.add(Binding(parse_combo(clip), on_tap=self.bridge.clip.emit, on_hold=self.bridge.record.emit))
+                tr.add(Binding(parse_combo(clip), on_tap=self.bridge.clip.emit, on_hold=self.bridge.record.emit, on_down=self.bridge.down.emit))
             else:
                 tr.add(Binding(parse_combo(clip), on_press=self.bridge.clip.emit))
                 tr.add(Binding(parse_combo(rec), on_press=self.bridge.record.emit))

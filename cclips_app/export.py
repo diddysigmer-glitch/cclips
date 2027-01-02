@@ -408,7 +408,7 @@ def run_export(job: Job, ffmpeg: str, progress=lambda f: None, cancel: threading
             vgraph, _ = build_graph(job, plan, False, tmpdir)
             cmd1 = base + ["-filter_complex", vgraph, "-map", "[vout]"] + video_args(
                 enc, job.vcodec, job.preset, "abr", 0, vb, job.container) + cfr
-            cmd1 += ["-pass", "1", "-passlogfile", passlog, "-an"] + tail + prog + ["-f", "null", os.devnull]
+            cmd1 += ["-pass:v", "1", "-passlogfile:v", passlog, "-an"] + tail + prog + ["-f", "null", os.devnull]
             _run(cmd1, total, lambda f: progress(f * 0.35), cancel)
             if not any(n.startswith("pass") for n in os.listdir(tmpdir)):
                 raise RuntimeError("First encoding pass produced no statistics.")
@@ -416,7 +416,7 @@ def run_export(job: Job, ffmpeg: str, progress=lambda f: None, cancel: threading
             while True:
                 cmd2 = base + ["-filter_complex", graph, "-map", "[vout]"] + video_args(
                     enc, job.vcodec, job.preset, "abr", 0, vb, job.container) + cfr
-                cmd2 += ["-pass", "2", "-passlogfile", passlog]
+                cmd2 += ["-pass:v", "2", "-passlogfile:v", passlog]
                 cmd2 += (audio_args(maps) if maps else ["-an"]) + meta + mov + tail + prog + [job.out]
                 base_p = 0.35 + attempts * 0.05
                 _run(cmd2, total, lambda f: progress(min(base_p + f * (0.65 - attempts * 0.05), 0.999)), cancel)

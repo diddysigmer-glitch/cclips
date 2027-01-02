@@ -65,6 +65,8 @@ class Ctx(QObject):
         self.events: list[dict] = []     # runtime log
         self._tasks: set = set()
         self.buffer = None               # recorder.ReplayBuffer
+        from .inputs import InputHub
+        self.hub = InputHub()            # keys, mouse and controller for the clip overlay
         from .jobs import JobQueue       # late import: jobs needs core only, but keeps Ctx importable in tests
         self.jobs = JobQueue(self)
 

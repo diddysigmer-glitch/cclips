@@ -16,9 +16,10 @@ from PySide6.QtWidgets import (QApplication, QButtonGroup, QFrame, QHBoxLayout, 
 from . import core, icons, theme, updater
 from . import export as export_mod
 from .hotkeys import HotkeyManager
-from .popup import ClipPopup, RecBadge
+from .popup import ClipPopup, RecBadge, Ticker
 from .core import Settings
-from .overlay import InputHub, OverlayWindow
+from . import discord, overlay_burn
+from .overlay import wanted_keys
 from .page_clips import ClipsPage
 from .page_compress import CompressPage
 from .page_editor import EditorPage
@@ -55,10 +56,15 @@ def make_icon(accent: str) -> QIcon:
     return QIcon(pm)
 
 
+def s_len(sec: int) -> str:
+    return f"{sec // 60} min {sec % 60} s" if sec >= 60 and sec % 60 else f"{sec // 60} min" if sec >= 60 else f"{sec} s"
+
+
 class Bridge(QObject):
     clip = Signal()
     record = Signal()
     shot = Signal()
+    down = Signal()        # the one-key hotkey went down: tap or hold is not known yet
 
 
 # settings a running recorder can take over without restarting (a restart would empty the buffer)
@@ -86,6 +92,10 @@ class MainWindow(QMainWindow):
         self.hotkeys = HotkeyManager(self.bridge)
         self.popup = ClipPopup()
         self.badge = RecBadge()
+        self.ticker, self._starting_rb = Ticker(), None
+        self._still = QTimer(self)
+        self._still.timeout.connect(self._keep_time)
+        self._still.start(100)
         self._saves: list = []             # clips and recordings being written; quitting waits for them
         self._starting = self._recovered = False
         self._applied = {k: settings[k] for k in RESTART}
@@ -93,8 +103,10 @@ class MainWindow(QMainWindow):
         self._restart.setSingleShot(True)
         self._restart.setInterval(900)
         self._restart.timeout.connect(self._restart_buffer)
-        self.hub = InputHub()
-        self.overlay = OverlayWindow(self.hub)
+        self.hub = ctx.hub
+        self.hub.keep_from = self._inputs_needed
+        self._preview_inputs = False
+        self.presence, self._born, self._clips_made = discord.Presence(), time.time(), 0
         theme.set_current(theme.resolve(settings["theme"], settings["accent"]))
 
         root = QWidget()
@@ -228,10 +240,11 @@ class MainWindow(QMainWindow):
         for n, (k, _) in enumerate(NAV[:9]):
             sc = QShortcut(QKeySequence(f"Ctrl+{n + 1}"), self)
             sc.activated.connect(lambda k=k: self.goto(k))
-        ctx.overlayChanged.connect(lambda prev: self.overlay.apply(settings["overlay"], prev))
+        ctx.overlayChanged.connect(self._overlay_changed)
         ctx.issuesChanged.connect(self.update_badge)
         ctx.eventsChanged.connect(self.update_badge)
         self.bridge.clip.connect(self.save_clip)
+        self.bridge.down.connect(self._key_down)
         self.bridge.record.connect(self.toggle_record)
         self.tick = QTimer(self)
         self.tick.timeout.connect(self._tick)
@@ -242,7 +255,6 @@ class MainWindow(QMainWindow):
 
         self.apply_theme()
         self.goto("home")
-        self.overlay.apply(settings["overlay"])
         self._register_hotkeys()
         self._apply_priorities()
         self._refresh_status()
@@ -260,6 +272,12 @@ class MainWindow(QMainWindow):
         """Apply the cache limit and the cache clean-up rule."""
         s = self.ctx.settings
         cache = core.data_dir() / "thumbs"
+        for d in (s["output_dir"], s["recordings_dir"]):           # half-written files from a run that was killed
+            for f in Path(d).glob(".cclips_*") if Path(d).is_dir() else ():
+                try:
+                    time.time() - f.stat().st_mtime > 3600 and f.unlink()
+                except OSError:
+                    pass
         try:
             if s["cleanup_cache"] != "never":
                 core.clean_old_files(cache, int(s["cleanup_cache"]))
@@ -462,7 +480,6 @@ class MainWindow(QMainWindow):
             b.setIcon(icons.icon(key, t["muted"], t["accent"]))
         self.pages["home"].retheme()
         self.upd_lbl.setStyleSheet(f"color:{theme.GOOD}; font-weight:700;")
-        self.overlay.update()
         self.pages["editor"].tl.update()
         self.refresh_btn.update()
         self._refresh_status()
@@ -482,12 +499,12 @@ class MainWindow(QMainWindow):
     def rb(self) -> ReplayBuffer | None:
         return self.ctx.buffer if self.ctx.buffer and self.ctx.buffer.running else None
 
-    def notify(self, kind: str, title: str, text: str = "", force: bool = False):
+    def notify(self, kind: str, title: str, text: str = "", force: bool = False, ms: int = 0):
         """Tell the user, wherever they are: a card over the game, or a Windows notification if the cards are off."""
         s = self.ctx.settings
         if s["clip_popup"] or force:
-            self.popup.notify(kind, title, text, int(s["display_index"]), s["popup_corner"], int(s["popup_ms"]), bool(s["notify_hidden"]))
-        elif kind not in ("on", "off"):
+            self.popup.notify(kind, title, text, int(s["display_index"]), s["popup_corner"], ms or int(s["popup_ms"]), bool(s["notify_hidden"]))
+        elif kind not in ("on", "off", "busy", "hold"):
             self.tray.showMessage(title, text, QSystemTrayIcon.Warning if kind in ("warn", "error") else QSystemTrayIcon.Information, 2500)
 
     def _save_task(self, fn, done, failed):
@@ -500,6 +517,82 @@ class MainWindow(QMainWindow):
         box: dict = {}
         box["t"] = self.ctx.run(fn, fin(done), fin(failed))
         self._saves.append(box["t"])
+
+    # ---- key, mouse and controller overlay (only ever drawn into clips)
+    def _inputs_needed(self) -> float:
+        rb = self.ctx.buffer
+        t = time.time() - int(self.ctx.settings["buffer_seconds"]) - 30
+        return min(t, rb.rec_started - 5) if rb and rb.recording else t
+
+    def _overlay_changed(self, preview: bool):
+        self._preview_inputs = bool(preview)
+        self._watch_inputs()
+
+    def _watch_inputs(self):
+        """Inputs are read only while a clip could need them, or while the preview shows them."""
+        o = self.ctx.settings["overlay"]
+        if (o["enabled"] and self.ctx.buffer) or self._preview_inputs:
+            self.hub.start(wanted_keys(o), bool(o["mouse"]), bool(o["controller"]))
+        elif self.hub.running:
+            self.hub.stop()
+
+    def _add_overlay(self, rb, path: str, is_rec: bool) -> bool:
+        """Queue drawing the inputs into a clip that was just saved. False = nothing to do."""
+        o = self.ctx.settings["overlay"]
+        t0 = rb.clip_times.pop(path, 0.0)
+        if not o["enabled"] or not t0 or (is_rec and not o["recordings"]) or not any(o[k] for k in ("keyboard", "mouse", "controller")):
+            return False
+        log = self.hub.log.cut(t0 - 2, time.time())
+        if not overlay_burn.has_input(log):
+            return False
+        cfg, tools, q = core.json.loads(core.json.dumps(o)), self.ctx.tools, int(self.ctx.settings["quality"])
+
+        def done(res):
+            self.ctx.clipsChanged.emit()
+            self.pages["errors"].check_new(res.get("out", path))
+
+        self.ctx.jobs.submit(f"Overlay: {Path(path).stem}", "overlay", lambda emit, cancel: overlay_burn.burn(tools, path, t0, log, cfg, emit, cancel, q, bool(o["keep_clean"])),
+                             heavy=True, out=path, on_done=done)
+        return True
+
+    def _keep_time(self):
+        rb = self.ctx.buffer or self._starting_rb
+        if rb and rb.needs_tick():
+            self.ticker.tick(int(self.ctx.settings["display_index"]))
+        elif self.ticker.isVisible() and (not rb or rb.stats["fps"] > 20 and time.time() - rb._moved < 0.1):
+            self.ticker.hide()
+
+    # ---- Discord
+    def _discord(self):
+        s = self.ctx.settings
+        app = s["discord_app_id"] or core.DISCORD_APP_ID
+        if not s["discord"]:
+            self.presence.thread and self.presence.stop()
+        else:
+            self.presence.start(app)
+            rb = self.rb
+            page = self.stack.currentWidget()
+            if rb and rb.recording:
+                what, since = "Recording", rb.rec_started
+            elif rb:
+                what, since = "Instant replay is on", rb.t_start
+            elif self.isVisible() and page is self.pages["editor"] and self.pages["editor"].path:
+                what, since = "Editing a clip", self._born
+            else:
+                what, since = "Looking through clips", self._born
+            if rb and s["discord_game"]:
+                self._dc_game = self._game() or getattr(self, "_dc_game", "")
+            game = getattr(self, "_dc_game", "") if rb and s["discord_game"] else ""
+            n = self._clips_made
+            self.presence.set(discord.activity(game or (f"{n} clip{'s' if n != 1 else ''} this session" if n else "Ready to clip"), what, since, n, core.UPDATE_REPO))
+        lbl = self.pages["settings"].dc_state
+        lbl.isVisible() and lbl.setText("" if not s["discord"] else f"Discord: {self.presence.status}" if not self.presence.status.startswith("Discord") else self.presence.status)
+
+    def _key_down(self):
+        """One-key mode: answer at once, then it turns into a clip or a recording."""
+        rb = self.rb
+        rec = bool(rb and rb.recording)
+        self.notify("hold", "Hold to stop recording" if rec else "Hold to record", "Let go now to save a clip", ms=int(self.ctx.settings["hold_ms"]) + 250)
 
     def toggle_buffer(self):
         if self.rb:
@@ -520,19 +613,20 @@ class MainWindow(QMainWindow):
             return
         s = self.ctx.settings
         rb = ReplayBuffer(self.ctx.tools, self._rec_settings())
-        self._starting = True
+        self._starting, self._starting_rb = True, rb
         self._applied = {k: s[k] for k in RESTART}
         self.buf_btn.setEnabled(False)
         self.status.setText("Starting...")
         auto = s["autofix_recorder"]
 
         def done(notes):
-            self._starting = False
+            self._starting, self._starting_rb = False, None
             self.buf_btn.setEnabled(True)
             if self.really_quit:
                 rb.stop()
                 return
             self.ctx.buffer = rb
+            self._watch_inputs()
             if rb.changes.get("gpu_direct") is False and rb.s["capture"] == "ddagrab":
                 s["gpu_direct"] = False               # this PC really cannot do it: do not try (and report) it at every start
                 s.save()
@@ -545,7 +639,7 @@ class MainWindow(QMainWindow):
             after and after()
 
         def failed(msg):
-            self._starting = False
+            self._starting, self._starting_rb = False, None
             log = ""
             try:
                 log = rb.log_path.read_text(errors="replace")[-500:]
@@ -603,6 +697,7 @@ class MainWindow(QMainWindow):
             self.toast.show_msg("Turn replay on first.")
             self.notify("warn", "Replay is off", "Nothing to save yet. Turn it on in cclips")
             return
+        self.notify("busy", "Clipping...", f"The last {s_len(self.ctx.settings['buffer_seconds'])}")      # first thing, before any work
         game, tools = self._game(), self.ctx.tools
 
         def failed(m):
@@ -610,7 +705,7 @@ class MainWindow(QMainWindow):
             self.notify("error", "Clip not saved", m)
             self.toast.show_msg("Saving failed. See the Errors page.")
 
-        self._save_task(lambda e, c: self._described(tools, rb.save(game)), lambda r: self._clip_saved(*r), failed)
+        self._save_task(lambda e, c: self._described(tools, rb.save(game)), lambda r: self._clip_saved(*r, rb=rb), failed)
 
     @staticmethod
     def _described(tools, path) -> tuple:
@@ -620,14 +715,16 @@ class MainWindow(QMainWindow):
             d = ""
         return str(path), "  \u00b7  ".join(x for x in (d, core.fmt_size(Path(path).stat().st_size)) if x)
 
-    def _clip_saved(self, path: str, info: str, kind: str = "clip"):
+    def _clip_saved(self, path: str, info: str, kind: str = "clip", rb=None):
         name = Path(path).stem
         what = "Recording saved" if kind == "rec_saved" else "Clip saved"
         self.toast.show_msg(f"{what}: {name}")
         self.notify(kind, what, f"{info}  \u00b7  {name}")
+        self._clips_made += 1
+        later = bool(rb) and self._add_overlay(rb, path, kind == "rec_saved")
         self.ctx.log("Recording" if kind == "rec_saved" else "Clip", f"Saved {Path(path).name}", "info", path)
         self.ctx.clipsChanged.emit()
-        self.pages["errors"].check_new(path)
+        later or self.pages["errors"].check_new(path)          # with an overlay the check runs when that is done
 
     def _finish_recording(self, rb: ReplayBuffer, stop: bool = False):
         game, tools = self._game(), self.ctx.tools
@@ -644,7 +741,7 @@ class MainWindow(QMainWindow):
 
         def done(r):
             self.rec_btn.setEnabled(True)
-            self._clip_saved(*r, kind="rec_saved")
+            self._clip_saved(*r, kind="rec_saved", rb=rb)
             self.apply_settings()                     # capture changes made while recording take effect now
 
         def failed(m):
@@ -659,6 +756,7 @@ class MainWindow(QMainWindow):
     def toggle_record(self):
         rb = self.rb
         if not rb:
+            self.notify("rec_start", "Starting the recording", "One moment")
             self.start_buffer(after=self.toggle_record)
             return
         if not self.rec_btn.isEnabled():
@@ -679,7 +777,11 @@ class MainWindow(QMainWindow):
         self._refresh_status()
 
     def _tick(self):
+        self._watch_inputs()
+        self._discord()
         rb = self.ctx.buffer
+        while rb and rb.notes:
+            self.ctx.log("Sound", rb.notes.pop(0))
         if rb:
             err = rb.alive_error()
             if err:
@@ -702,7 +804,7 @@ class MainWindow(QMainWindow):
         self.badge.set_on(False)
         if was_rec:
             game, tools = rb.rec_game, self.ctx.tools
-            self._save_task(lambda e, c: self._described(tools, rb.salvage(game)), lambda r: self._clip_saved(*r, kind="rec_saved"),
+            self._save_task(lambda e, c: self._described(tools, rb.salvage(game)), lambda r: self._clip_saved(*r, kind="rec_saved", rb=rb),
                             lambda m: (self.ctx.log("Recording", m), self.notify("error", "Recording not saved yet", m)))
         else:
             rb.stop()                                 # clears its session folder
@@ -749,11 +851,8 @@ class MainWindow(QMainWindow):
             tracks = " + ".join(rb.labels) or "no audio"
             st = rb.stats
             made = f"{st['fps']:.0f} fps" if st["fps"] else f"{rb.s['fps']} fps"
-            total, lost = max(st["frame"], 1), st["drop"] + st["dup"]
             if st["speed"] and st["speed"] < 0.9 and time.time() - rb.t_start > 20:
                 made += ", your PC cannot keep up: lower the frame rate or resolution"
-            elif lost > total * 0.02 and time.time() - rb.t_start > 20:
-                made += f", {lost * 100 / total:.0f}% uneven"
             self.status_sub.setText(f"Last {s['buffer_seconds']} s  \u00b7  {made}\n{tracks}")
             self.buf_btn.setText("Turn replay off")
             self.buf_btn.setProperty("kind", None)
@@ -1009,7 +1108,7 @@ class MainWindow(QMainWindow):
             for t in list(self._saves):
                 t.wait(600000)
             self.hub.stop()
-            self.overlay.hide()
+            self.presence.stop()
             self.tray.hide()
         finally:
             QApplication.instance().quit()

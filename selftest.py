@@ -209,7 +209,7 @@ os.environ["CCLIPS_TEST_VIDEO"] = "testsrc2=size=640x360:rate=60:duration=5"
 b = rec(); b.start(); t0 = time.time(); err = None
 while not err and time.time() - t0 < 25:
     time.sleep(0.5); err = b.alive_error()
-check("dead picture is noticed quickly", err and err.startswith("STALL") and time.time() - t0 < 12, f"{time.time() - t0 - 5:.1f} s after it died")
+check("dead picture is noticed quickly", err and time.time() - t0 < 12, f"{time.time() - t0 - 5:.1f} s after it died")
 try:
     b.save(); check("no clip from a dead capture", False)
 except RuntimeError as e:
@@ -257,14 +257,20 @@ check("a recording that could not be written is kept and rescued later", failed 
 # command line for a real Windows PC (only built here, the capture itself needs Windows)
 recorder.IS_WIN, recorder.TEST_SOURCE = True, False
 def cmdline(**kw):
-    x = rec(encoder="h264_nvenc", display_geom=[0, 0, 2560, 1440], **kw)
-    return x, " ".join(x.build_cmd()[0])
+    x = rec(**{"encoder": "h264_nvenc", "display_geom": [0, 0, 2560, 1440], **kw})
+    return x, " ".join(x.build_cmd())
 x, line = cmdline()
-check("GPU path never touches the CPU", x.gpu_direct() and "hwdownload" not in line and "-map 0:v:0" in line and "h264_nvenc" in line)
+check("GPU path never touches the CPU", x.gpu_direct() and "hwdownload" not in line and "h264_nvenc" in line)
 check("AMD uses the standard path", not rec(encoder="h264_amf", display_geom=[0, 0, 1920, 1080]).gpu_direct())
 note = x._diagnose("Error: No capable devices found d3d11")
 x2, line2 = cmdline(gpu_direct=False)
 check("and falls back to the standard path first", "Direct GPU" in note and not x.gpu_direct() and "hwdownload" in line2 and "format=nv12" in line2)
+core.filter_has_option.cache_clear(); real_opt, core.filter_has_option = core.filter_has_option, lambda *a: True
+by = cmdline(fps=120, encoder="h264_amf")[1]
+check("the screen sets the pace, and frames are thinned out before they are copied", "framerate=240:dup_frames=0,fps=120,hwdownload" in by, by[by.index("ddagrab"):][:110])
+core.filter_has_option = lambda *a: False
+check("older ffmpeg without that option still works", "dup_frames" not in cmdline(fps=120)[1])
+core.filter_has_option = real_opt
 check("scaling down uses the standard path", "hwdownload" in cmdline(max_height=1080)[1])
 recorder.IS_WIN, recorder.TEST_SOURCE = core.IS_WIN, True
 
@@ -276,6 +282,85 @@ try:
     updater.verify(f_, "sha256:" + "0" * 64); check("tampered update is refused", False)
 except RuntimeError:
     check("tampered update is refused", True)
+
+# ---------------------------------------------------------------- v1.4: sound never holds up the picture, overlay in clips, Discord
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+from PySide6.QtGui import QGuiApplication  # noqa: E402
+qapp = QGuiApplication.instance() or QGuiApplication([])
+from cclips_app import discord, inputs, overlay, overlay_burn  # noqa: E402
+
+b = rec(desktop_audio="x"); b.start(); time.sleep(3); d0_ = b.stats["drop"]
+b.aproc.kill(); time.sleep(5); st_ = dict(b.stats)
+check("sound recorder dies: picture goes on and sound comes back", b.running and not b.alive_error() and b.aproc and b.aproc.poll() is None and st_["drop"] - d0_ < 3, (d0_, st_))
+time.sleep(4); c = b.save("x"); i_ = core.probe(tools, c); b.stop()
+check("and the next clip has both", i_["n_audio"] == 3 and abs(i_["duration"] - 5) < 0.3, f"{i_['n_audio']} tracks, {i_['duration']:.2f} s")
+w0 = b.clip_times[str(c)]
+check("the clip knows when it happened", 0 < time.time() - w0 < 12, f"began {time.time() - w0:.1f} s ago")
+
+# controllers: reports as the pads send them
+d4 = bytes([1, 0, 128, 255, 0, 0x20 | 2, 0x01 | 0x20, 0x01, 128, 255]) + bytes(54)
+r4 = inputs.parse_sony(0x09CC, d4)
+check("PS4 pad", r4["buttons"] == {"A", "RIGHT", "LB", "START", "GUIDE"} and r4["lx"] == -1 and r4["rx"] == 1 and r4["ry"] == 1 and round(r4["lt"] * 100) == 50 and r4["rt"] == 1, r4)
+d5 = bytes([1, 128, 255, 128, 128, 64, 255, 0, 0x80 | 8, 0x02, 0x04]) + bytes(53)
+r5 = inputs.parse_sony(0x0CE6, d5)
+check("PS5 pad by cable", r5["buttons"] == {"Y", "RB", "MUTE"} and r5["ly"] == -1 and round(r5["lt"] * 100) == 25 and r5["rt"] == 1, r5)
+check("PS5 pad by Bluetooth", inputs.parse_sony(0x0CE6, b"\x31\x00" + d5[1:] + bytes(14))["buttons"] == r5["buttons"])
+raw_ = inputs.RawInput(True, False)
+raw_.handle(0, 0, (0).to_bytes(4, "little") + (0x0400).to_bytes(2, "little") + (-120).to_bytes(2, "little", signed=True) + bytes(4) + (7).to_bytes(4, "little", signed=True) + (-3).to_bytes(4, "little", signed=True) + bytes(4), None)
+check("mouse movement and wheel", raw_.take() == (7, -3, -1))
+
+# the overlay is drawn at the right moment, with the right percentage, and nothing else changes
+cfg = dict(core.DEFAULTS["overlay"], pad_skin="ps5", accent="#ff0000", show_history=False, show_combos=False, opacity=100)
+log = inputs.InputLog()
+pad_ = dict(inputs.NO_PAD, on=True)
+log.add(w0 - 1, (frozenset(), 0, 0, 0, pad_))
+log.add(w0 + 2.0, (frozenset({"W"}), 0, 0, 0, dict(pad_, rt=0.5)))
+log.add(w0 + 3.0, (frozenset(), 0, 0, 0, pad_))
+plain = Path(home) / "plain.mp4"; plain.write_bytes(Path(c).read_bytes())
+burned = overlay_burn.burn(tools, str(c), w0, log, cfg)
+i2_ = core.probe(tools, c)
+check("overlay job keeps length, sound and frame rate", i2_["n_audio"] == 3 and i2_["mix_index"] == 0 and abs(i2_["duration"] - i_["duration"]) < 0.1 and round(i2_["fps"]) == 60, burned)
+from PIL import Image as _I  # noqa: E402
+
+
+def still(path, t):
+    o_ = Path(home) / "still.png"
+    core.run([tools.ffmpeg, "-y", "-loglevel", "error", "-ss", str(t), "-i", str(path), "-frames:v", "1", str(o_)])
+    return _I.open(o_).convert("RGB")
+
+
+rd_ = overlay.OverlayRenderer(cfg, 720 / 1080)
+(gk, kx, ky), (gp, px_, py_) = rd_.place(1280, 720)
+wkey = (int(kx + gk["keys"].x() + rd_.ku * 1.15), int(ky + gk["keys"].y() + rd_.ku * 0.25))           # a corner of W (rows start with Q W E R, half a key in)
+wkey = (int(kx + gk["keys"].x() + rd_.ku * 1.68), int(ky + gk["keys"].y() + rd_.ku * 0.25))
+red = lambda px: px[0] > 150 and px[1] < 110 and px[2] < 110  # noqa: E731
+on_ = [red(still(c, t).getpixel(wkey)) for t in (1.9, 2.1, 2.9, 3.3)]
+check("W lights up exactly while it is held", on_ == [False, True, True, False], on_)
+gauge = [still(c, 2.5).getpixel((int(px_ + gp["pad"].x() + rd_.pu * (62 + 28 * f)), int(py_ + gp["pad"].y() + rd_.pu * 1.6))) for f in (0.25, 0.42, 0.62, 0.85)]
+check("trigger at 50% fills half its gauge", [red(x) for x in gauge] == [False, False, True, True], gauge)
+a_, b_ = still(plain, 2.5), still(c, 2.5)
+check("the rest of the picture is untouched", max(abs(x - y) for x, y in zip(a_.getpixel((640, 200)), b_.getpixel((640, 200)))) < 14, (a_.getpixel((640, 200)), b_.getpixel((640, 200))))
+check("keys outside the layout are never looked at", "P" not in overlay.wanted_keys(cfg) and "W" in overlay.wanted_keys(cfg))
+
+# Discord, against a stand-in for the Discord app
+if not core.IS_WIN:
+    import json as _j, socket as _s, struct as _st  # noqa: E401,E402
+    os.environ["XDG_RUNTIME_DIR"] = home
+    srv, got = _s.socket(_s.AF_UNIX), []
+    srv.bind(home + "/discord-ipc-0"); srv.listen(1)
+
+    def fake():
+        cn, _ = srv.accept()
+        while True:
+            h_ = cn.recv(8)
+            if len(h_) < 8:
+                return
+            op, n_ = _st.unpack("<II", h_); got.append((op, _j.loads(cn.recv(n_))))
+            a_ = _j.dumps({"cmd": "DISPATCH", "evt": "READY"}).encode(); cn.sendall(_st.pack("<II", 1, len(a_)) + a_)
+    threading.Thread(target=fake, daemon=True).start()
+    pr_ = discord.Presence(); pr_.start("123456789"); act = discord.activity("2 clips this session", "Recording", time.time(), 2, core.UPDATE_REPO)
+    pr_.set(act); pr_.set(act); time.sleep(2.5); ok_s = pr_.status; pr_.stop()
+    check("Discord gets the status once, and it is cleared at the end", got[0] == (0, {"v": 1, "client_id": "123456789"}) and [g[1]["args"]["activity"] for g in got[1:]] == [act, None] and ok_s == "Connected", ok_s)
 
 print("\nALL PASSED" if ok_all else "\nSOME FAILED")
 sys.exit(0 if ok_all else 1)

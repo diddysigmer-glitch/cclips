@@ -127,7 +127,7 @@ class SettingsPage(QWidget):
             w.valueChanged.connect(self.touch)
         for w in self.stack.findChildren(QComboBox):
             w is not self.theme and w.activated.connect(self.touch)
-        for w in (self.clips_dir, self.rec_dir, self.shot_dir, self.buf_dir, self.name_t):
+        for w in (self.clips_dir, self.rec_dir, self.shot_dir, self.buf_dir, self.name_t, self.dc_id):
             w.editingFinished.connect(self.touch)
         for w in (self.hk_clip, self.hk_rec, self.hk_shot):
             w.editingFinished.connect(self.touch)
@@ -247,8 +247,8 @@ class SettingsPage(QWidget):
         self.rec_badge = Switch()
         self.rec_badge.setChecked(bool(s["rec_badge"]))
         self.row(0, "Recording timer", self.rec_badge, "A small red timer on screen while a recording runs.", "rec badge indicator")
-        self.popup_ms = SliderField(1000, 6000, int(s["popup_ms"]), 100, width=240, fmt=lambda v: f"{v / 1000:.1f} s")
-        self.row(0, "Time on screen", self.popup_ms, "", "popup notification duration")
+        self.popup_ms = SliderField(500, 10000, int(s["popup_ms"]), 100, width=260, fmt=lambda v: f"{v / 1000:.1f} s", curve=1.6)
+        self.row(0, "How long they stay", self.popup_ms, "For clip, recording and screenshot notifications. They appear the moment you press the key.", "popup notification duration time screen")
         self.popup_corner = QComboBox()
         for label, v in (("Top right", "top-right"), ("Top left", "top-left"), ("Bottom right", "bottom-right"), ("Bottom left", "bottom-left")):
             self.popup_corner.addItem(label, v)
@@ -259,6 +259,19 @@ class SettingsPage(QWidget):
         h.addWidget(self.popup_corner)
         h.addWidget(button("Show me", None, lambda: (self.flush(), self.ctx.action.emit("test_popup"))))
         self.row(0, "Position", w, "", "popup notification corner test")
+        self.section(0, "Discord")
+        self.dc = Switch()
+        self.dc.setChecked(bool(s["discord"]))
+        self.row(0, "Show on my Discord profile", self.dc, "Shows when replay is on, when you are recording and how many clips you made.", "discord rich presence status rpc")
+        self.dc_game = Switch()
+        self.dc_game.setChecked(bool(s["discord_game"]))
+        self.row(0, "Include the game's name", self.dc_game, "Uses the title of the window in front while replay is on. Off by default, because a title can give away more than a game.", "discord game title privacy")
+        self.dc_id = QLineEdit(s["discord_app_id"])
+        self.dc_id.setMinimumWidth(240)
+        self.dc_id.setPlaceholderText("Built in" if core.DISCORD_APP_ID else "Application ID, numbers only")
+        self.row(0, "Application ID", self.dc_id, "" if core.DISCORD_APP_ID else "Discord needs one. At discord.com/developers/applications press New Application, name it cclips, and copy its Application ID here.", "discord client id")
+        self.dc_state = muted("")
+        self.cols[0].addWidget(self.dc_state)
         self.section(0, "Auto-fix")
         self.fix_clips = Switch()
         self.fix_clips.setChecked(s["autofix_clips"])
@@ -694,6 +707,7 @@ class SettingsPage(QWidget):
         s["clip_popup"], s["popup_ms"], s["popup_corner"] = self.popup.isChecked(), self.popup_ms.value(), self.popup_corner.currentData()
         s["notify_hidden"], s["rec_badge"] = self.notify_hidden.isChecked(), self.rec_badge.isChecked()
         s["fresh_clips"] = self.fresh.isChecked()
+        s["discord"], s["discord_game"], s["discord_app_id"] = self.dc.isChecked(), self.dc_game.isChecked(), self.dc_id.text().strip()
         s["prefer_gpu"] = self.gpu.isChecked()
         s["recorder_prio"], s["job_priority"], s["job_threads"] = self.rec_prio.currentData(), self.job_prio.currentData(), self.job_threads.value()
         s["auto_install_updates"] = self.auto_inst.isChecked()

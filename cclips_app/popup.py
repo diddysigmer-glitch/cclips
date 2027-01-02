@@ -13,7 +13,7 @@ from . import core, icons, theme
 W, H, MARGIN, SHADOW = 348, 84, 22, 10
 # kind -> (icon, colour; "" = theme accent)
 KINDS = {"clip": ("check", ""), "rec_start": ("record", "#ff3b4e"), "rec_stop": ("save", ""), "rec_saved": ("check", ""),
-         "shot": ("camera", ""), "on": ("play", theme.GOOD), "off": ("stop", ""), "warn": ("warn", theme.WARN), "error": ("warn", theme.BAD)}
+         "shot": ("camera", ""), "on": ("play", theme.GOOD), "off": ("stop", ""), "busy": ("clips", ""), "hold": ("record", "#ff3b4e"), "warn": ("warn", theme.WARN), "error": ("warn", theme.BAD)}
 
 
 def hide_from_capture(w: QWidget, on: bool = True) -> bool:
@@ -79,28 +79,29 @@ class ClipPopup(_Floating):
 
     def notify(self, kind: str, title: str, text: str = "", screen: int = 0, corner: str = "top-right", ms: int = 2600, hidden=True):
         self.kind, self.title, self.text = kind if kind in KINDS else "clip", title, text
-        self.ms, self._corner, self.hidden_capture = max(int(ms), 800), corner, hidden
+        self.ms, self._corner, self.hidden_capture = max(int(ms), 400), corner, hidden
         end = self.spot(screen, corner)
         was = self.isVisible() and not self._hiding
         self._hiding = False
         self.fade.stop()
         self.slide.stop()
         if not was:
-            self.move(end + QPoint(-46 if corner.endswith("left") else 46, 0))
+            self.move(end + QPoint(-30 if corner.endswith("left") else 30, 0))
+            self.setWindowOpacity(0.75)          # readable from the very first frame
         self.show()
         self.raise_()
-        self.fade.setDuration(170)
+        self.fade.setDuration(90)
         self.fade.setStartValue(self.windowOpacity())
         self.fade.setEndValue(1.0)
         self.fade.start()
-        self.slide.setDuration(260)
+        self.slide.setDuration(140)
         self.slide.setStartValue(self.pos())
         self.slide.setEndValue(end)
         self.slide.start()
         self.t0 = time.time()
         self.hold.start(self.ms)
         self.tick.start()
-        self.update()
+        self.repaint()
 
     def _out(self):
         self._hiding = True
@@ -200,3 +201,24 @@ class RecBadge(_Floating):
         p.setFont(f); p.setPen(QColor("#ffffff"))
         txt = f"{s // 3600}:{s % 3600 // 60:02d}:{s % 60:02d}" if s >= 3600 else f"{s // 60}:{s % 60:02d}"
         p.drawText(r.adjusted(28, 0, -8, 0), Qt.AlignVCenter | Qt.AlignHCenter, txt)
+
+
+class Ticker(_Floating):
+    """One nearly black pixel in the corner that is repainted only while the screen is completely still. Screen capture delivers a
+    frame when something changes; this makes sure it does. Hidden the moment anything else moves, so it never sits over a game."""
+
+    def __init__(self):
+        super().__init__(1, 1)
+        self.hidden_capture, self.n = False, 0
+
+    def tick(self, screen_index: int):
+        screens = QGuiApplication.screens()
+        g = screens[min(max(screen_index, 0), len(screens) - 1)].geometry()
+        if not self.isVisible():
+            self.move(g.right(), g.bottom())
+            self.show()
+        self.n ^= 1
+        self.repaint()
+
+    def paintEvent(self, _):
+        QPainter(self).fillRect(self.rect(), QColor(self.n * 3, self.n * 3, self.n * 3))

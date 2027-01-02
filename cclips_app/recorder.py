@@ -2,6 +2,10 @@
 as ONE continuous stream (stream copy, so it is instant and every frame keeps its exact time). Desktop audio and mic
 are kept as two separate audio tracks so the editor can mix them.
 
+Picture and sound are recorded by two separate ffmpeg processes. Inside one process ffmpeg 7+ pauses whichever input runs
+ahead until the other catches up; for a live screen that means lost frames (bursts of 5 frames, then 300 ms of nothing).
+Both stamp their data with the same wall clock (seconds since `t_zero`), so they line up exactly when a clip is joined.
+
 Safety rules:
 - every start gets its own session folder, and only cclips' own files inside it are ever deleted;
 - a clip is only made from fresh pieces. If the capture froze, it is restarted instead of saving old footage;
@@ -49,7 +53,7 @@ def _wipe(folder: Path) -> None:
     """Delete only what cclips itself wrote, then the folder if nothing else is left in it."""
     if not folder.is_dir():
         return
-    for f in list(folder.glob("seg_*.ts")) + [folder / MARKER, folder / "list.txt"]:
+    for f in [f for g in ("seg_*.ts", "aud_*.ts", "join_*.ts") for f in folder.glob(g)] + [folder / MARKER, folder / "list.txt"]:
         try:
             f.unlink()
         except OSError:
@@ -137,8 +141,8 @@ def venc_args(s: dict, fps: int, seg: int = 1, ffmpeg: str = "") -> list:
         return (["-c:v", e, "-preset", "medium"] + _opt(ffmpeg, e, ("forced_idr",), "1")
                 + (rate if abr else ["-global_quality", q]) + ["-g", g] + tag)
     if hevc:
-        return ["-c:v", "libx265", "-preset", "ultrafast", "-x265-params", f"log-level=error:keyint={g}:min-keyint={g}:scenecut=0"] + (rate if abr else ["-crf", q]) + tag
-    return ["-c:v", "libx264", "-preset", "veryfast"] + (rate if abr else ["-crf", q]) + ["-g", g, "-sc_threshold", "0"]
+        return ["-c:v", "libx265", "-preset", "ultrafast", "-x265-params", f"log-level=error:keyint={g}:min-keyint={g}:scenecut=0:bframes=0"] + (rate if abr else ["-crf", q]) + tag
+    return ["-c:v", "libx264", "-preset", "veryfast", "-bf", "0"] + (rate if abr else ["-crf", q]) + ["-g", g, "-sc_threshold", "0"]
 
 
 class ReplayBuffer:
@@ -154,6 +158,14 @@ class ReplayBuffer:
         self.proc: subprocess.Popen | None = None
         self.labels: list[str] = []
         self.feeders: list = []
+        self.aproc: subprocess.Popen | None = None     # the sound recorder
+        self._alog = None
+        self._aepoch = 0              # goes up when the set of sound sources changes, so tracks never get mixed up
+        self._afails: list = []
+        self.notes: list[str] = []    # things the app should put in the log
+        self.t_zero = 0.0
+        self._lead = 0.0
+        self.clip_times: dict = {}    # saved file -> wall clock time of its first frame (0 = unknown)
         self.changes: dict = {}       # settings auto-fix changed while starting
         self.rec_from: int | None = None   # first segment index of a running full recording
         self.rec_started = 0.0
@@ -191,6 +203,14 @@ class ReplayBuffer:
                     and not (s.get("capture_source") == "window" and s.get("window_title"))
                     and real_encoder(s).endswith("_nvenc") and (not h or (geom and geom[3] <= h)))
 
+    def by_updates(self) -> bool:
+        return bool(IS_WIN and not TEST_SOURCE and self.s["capture"] == "ddagrab" and not (self.s.get("capture_source") == "window" and self.s.get("window_title"))
+                    and core.filter_has_option(self.tools.ffmpeg, "ddagrab", "dup_frames"))
+
+    def needs_tick(self) -> bool:
+        """True while the screen is so still that no frames arrive. The app then repaints one pixel, so time keeps running in the clip."""
+        return self.running and not self._stop.is_set() and time.time() - self._moved > 0.3 and self.by_updates()
+
     def _video_input(self) -> list:
         s, fps, m = self.s, int(self.s["fps"]), int(bool(self.s["draw_mouse"]))
         if TEST_SOURCE:
@@ -202,7 +222,14 @@ class ReplayBuffer:
                     "-i", f"title={s['window_title']}"]
         if IS_WIN and s["capture"] == "ddagrab":
             # DXGI Desktop Duplication: the best choice for fullscreen games and a whole monitor
-            src = f"ddagrab=output_idx={int(s.get('display_index', 0))}:framerate={fps}:draw_mouse={m}"
+            src = f"ddagrab=output_idx={int(s.get('display_index', 0))}:draw_mouse={m}"
+            if self.by_updates():
+                # Let the screen set the pace. Asked for a fixed rate, ffmpeg sleeps between frames, and Windows' 15.6 ms timer turns
+                # 120 fps into 66. Waiting for screen updates gives every frame the monitor shows; `fps` then thins them out before
+                # anything is copied. Measured on a 240 Hz display: 66 frames a second the old way, 200 this way.
+                src += f":framerate={max(240, fps * 2)}:dup_frames=0,fps={fps}"
+            else:
+                src += f":framerate={fps}"
             return ["-f", "lavfi", "-i", src if self.gpu_direct() else src + ",hwdownload,format=bgra"]
         if IS_WIN:
             a = ["-f", "gdigrab", "-rtbufsize", "512M", "-framerate", str(fps), "-draw_mouse", str(m)]
@@ -215,47 +242,69 @@ class ReplayBuffer:
                     "-video_size", f"{geom[2]}x{geom[3]}", "-i", f"{disp}+{geom[0]},{geom[1]}"]
         return ["-f", "x11grab", "-framerate", str(fps), "-draw_mouse", str(m), "-i", disp]
 
-    def build_cmd(self) -> tuple[list, list]:
+    def build_cmd(self) -> list:
         s, ff, fps = self.s, self.tools.ffmpeg, int(self.s["fps"])
         direct = self.gpu_direct()
         cmd = [ff, "-hide_banner", "-loglevel", "warning", "-nostats", "-progress", "pipe:1", "-y"] + self._video_input()
-        labels, idx = [], 1
+        # Shift the picture onto the shared clock but keep the capture's own even spacing. The offset is the smallest delay seen
+        # so far between a frame's stamp and the real time, so ffmpeg's slow first frame does not count.
+        vf = ["settb=1/90000", f"setpts='st(0,(RTCTIME/1000000-{self.t_zero:.6f})/TB-(PTS-STARTPTS));"
+                               "st(1,if(eq(N,0),ld(0),min(ld(1),ld(0))));PTS-STARTPTS+ld(1)'"]
+        if not direct:
+            mh = int(s["max_height"])
+            size = f"w=-2:h='trunc(min({mh},ih)/2)*2':" if mh else "w='trunc(iw/2)*2':h='trunc(ih/2)*2':"
+            # HD video is BT.709 everywhere; saying so (and converting that way) keeps colours true to the game
+            vf.append(f"scale={size}flags=bicubic:out_color_matrix=bt709:out_range=tv")
+            vf.append("format=" + ("nv12" if s["encoder"] not in ("libx264", "libx265") else "yuv420p"))
+            vf.append("setparams=range=tv:color_primaries=bt709:color_trc=bt709:colorspace=bt709")
+        cmd += ["-filter_complex", f"[0:v]{','.join(vf)}[v]", "-map", "[v]"]
+        cmd += venc_args(s, fps, self.SEG, ff) + ["-r", str(fps)] + fps_mode_args(ff)
+        return cmd + ["-force_key_frames", f"expr:gte(t,n_forced*{self.SEG})", "-f", "segment", "-segment_time", str(self.SEG),
+                      "-segment_format", "mpegts", "-segment_start_number", "0", str(self.dir / "seg_%06d.ts")]
+
+    def build_audio_cmd(self, start_number: int = 0) -> tuple[list, list]:
+        """The sound recorder: every source on its own track, plus a Mix track first. ([], []) when nothing is recorded."""
+        s, ff = self.s, self.tools.ffmpeg
+        cmd = [ff, "-hide_banner", "-loglevel", "warning", "-nostats", "-y", "-copyts"]
+        clock = ["-use_wallclock_as_timestamps", "1"]
+        shift: list = []              # per input: how its own stamps become "seconds since t_zero"
+        labels, idx = [], 0
         self._stop_feeders()
         for key, label, freq in (("desktop_audio", "Desktop", 440), ("mic_audio", "Mic", 880)):
             dev = s.get(key)
             if TEST_SOURCE:
-                cmd += ["-re", "-f", "lavfi", "-i", f"sine=frequency={freq}:sample_rate=48000"]
+                cmd += [*clock, "-f", "lavfi", "-i", f"sine=frequency={freq}:sample_rate=48000,arealtime"]
             elif not dev:
                 continue
             elif dev.startswith("loop:"):
                 fd = LoopbackFeeder(dev)
                 try:
-                    cmd += fd.prepare()
+                    args = fd.prepare()
+                    cmd += args
+                    shift.append(f"PTS-STARTPTS+{fd.t0 - self.t_zero:.6f}/TB")      # an unbroken stream that starts at fd.t0
                 except LoopbackError as e:
                     fd.stop()
                     self._stop_feeders()
                     raise RecorderError(str(e), f"{dev} {e}")
                 self.feeders.append(fd)
             elif IS_WIN:
-                cmd += [*core.tq_args(ff), "-use_wallclock_as_timestamps", "1",
+                # blocks of 50 ms are stamped when they are complete, so their sound began 50 ms earlier
+                cmd += [*core.tq_args(ff), *clock,
                         "-f", "dshow", "-audio_buffer_size", "50", "-i", f"audio={dev}"]
             else:
-                cmd += [*core.tq_args(ff), "-f", "pulse", "-i", dev]
+                cmd += [*core.tq_args(ff), *clock, "-f", "pulse", "-i", dev]
+            if len(shift) == len(labels):
+                late = 0.05 if IS_WIN and not TEST_SOURCE else 0.0
+                shift.append(f"PTS-{self.t_zero + late:.6f}/TB")
             labels.append((label, idx))
             idx += 1
-        fc = []
-        if not direct:
-            vf, mh = [], int(s["max_height"])
-            size = f"w=-2:h='trunc(min({mh},ih)/2)*2':" if mh else "w='trunc(iw/2)*2':h='trunc(ih/2)*2':"
-            # HD video is BT.709 everywhere; saying so (and converting that way) keeps colours true to the game
-            vf.append(f"scale={size}flags=bicubic:out_color_matrix=bt709:out_range=tv")
-            vf.append("format=" + ("nv12" if s["encoder"] not in ("libx264", "libx265") else "yuv420p"))
-            vf.append("setparams=range=tv:color_primaries=bt709:color_trc=bt709:colorspace=bt709")
-            fc.append(f"[0:v]{','.join(vf)}[v]")
+        if not labels:
+            return [], []
+        fc, first = [], max(int((time.time() - self.t_zero) * 48000), 0)
         for n, (_, i) in enumerate(labels):
             vol = int(s.get("desktop_vol" if labels[n][0] == "Desktop" else "mic_vol", 100))
             vol_f = f",volume={vol / 100:.2f}" if vol != 100 else ""
-            fc.append(f"[{i}:a]aresample=48000:async=1:first_pts=0,aformat=channel_layouts=stereo{vol_f}[a{n}]")
+            fc.append(f"[{i}:a]asetpts={shift[n]},aresample=48000:async=1:first_pts={first},aformat=channel_layouts=stereo{vol_f}[a{n}]")
         names = [l for l, _ in labels]
         mixed = len(labels) >= 2 and s.get("mix_track", True)
         outs = [f"[a{n}]" for n in range(len(labels))]
@@ -267,19 +316,14 @@ class ReplayBuffer:
             norm = ":normalize=0" if core.filter_has_option(self.tools.ffmpeg, "amix", "normalize") else ""
             fc.append(f"{ins}amix=inputs={len(labels)}:duration=longest{norm},alimiter=limit=0.97[amix]")
             names = [core.MIX_TITLE] + names
-        if fc:
-            cmd += ["-filter_complex", ";".join(fc)]
-        cmd += ["-map", "0:v:0" if direct else "[v]"]
+        cmd += ["-filter_complex", ";".join(fc)]
         if mixed:
             cmd += ["-map", "[amix]"]
         for o in outs:
             cmd += ["-map", o]
-        cmd += venc_args(s, fps, self.SEG, ff) + ["-r", str(fps)] + fps_mode_args(ff)
-        cmd += ["-force_key_frames", f"expr:gte(t,n_forced*{self.SEG})"]
-        if labels:
-            cmd += ["-c:a", "aac", "-b:a", f"{int(s['audio_kbps'])}k", "-ar", "48000"]
-        cmd += ["-f", "segment", "-segment_time", str(self.SEG), "-segment_format", "mpegts",
-                "-segment_start_number", "0", "-max_muxing_queue_size", "4096", str(self.dir / "seg_%06d.ts")]
+        cmd += ["-c:a", "aac", "-b:a", f"{int(s['audio_kbps'])}k", "-ar", "48000", "-f", "segment", "-segment_time", "1",
+                "-segment_format", "mpegts", "-segment_format_options", "flush_packets=1",
+                "-segment_start_number", str(start_number), str(self.dir / f"aud_{self._aepoch:02d}_%06d.ts")]
         return cmd, names
 
     # -- lifecycle ----------------------------------------------------------------
@@ -294,7 +338,8 @@ class ReplayBuffer:
             return
         _wipe(self.dir)
         self.dir.mkdir(parents=True, exist_ok=True)
-        cmd, self.labels = self.build_cmd()
+        self.t_zero = time.time()
+        cmd = self.build_cmd()
         self._log = open(self.log_path, "wb")
         prio = self._priority()
         self.proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
@@ -303,9 +348,14 @@ class ReplayBuffer:
         self.t_start = self._moved = time.time()
         self._frozen = ""
         self.stats = dict(frame=0, dup=0, drop=0, speed=0.0, fps=0.0)
+        self._stop.clear()
         threading.Thread(target=self._read_progress, args=(self.proc,), daemon=True).start()
-        for f in self.feeders:
-            f.serve()
+        try:
+            self._start_audio()
+        except RecorderError:
+            self._kill()
+            _wipe(self.dir)
+            raise
         # started = real frames are arriving, not just "the process has not died yet"
         deadline = time.time() + 15
         while self.stats["frame"] < 1 and self.proc.poll() is None and time.time() < deadline:
@@ -317,8 +367,79 @@ class ReplayBuffer:
             _wipe(self.dir)
             raise RecorderError("ffmpeg stopped right after starting." if died else "The capture started but no picture arrived.",
                                 log or ("no video from " + str(self.s.get("capture"))))
+        if self.aproc and self.aproc.poll() is not None:       # a sound device that cannot be opened shows up by now
+            log = self._audio_log()
+            self._kill()
+            _wipe(self.dir)
+            raise RecorderError("The sound recorder stopped right after starting.", log)
         self._stop.clear()
         threading.Thread(target=self._janitor, daemon=True).start()
+
+    def _start_audio(self, start_number: int = 0):
+        cmd, self.labels = self.build_audio_cmd(start_number)
+        if not cmd:
+            return
+        self._alog = open(data_dir() / "recorder_sound.log", "wb")
+        prio = "above" if self._priority() == "above" else "normal"
+        self.aproc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=self._alog,
+                                      creationflags=NOWIN | core.prio_flags(prio))
+        for f in self.feeders:
+            f.serve()
+        t = time.time()
+        while time.time() - t < 1.0 and self.aproc.poll() is None:
+            time.sleep(0.05)
+
+    def _audio_log(self) -> str:
+        try:
+            return (data_dir() / "recorder_sound.log").read_text(errors="replace")[-3000:]
+        except OSError:
+            return ""
+
+    def _stop_audio(self, wait: float = 0.0):
+        p, self.aproc = self.aproc, None
+        if p and p.poll() is None:
+            try:
+                if wait:
+                    p.stdin.write(b"q")
+                    p.stdin.flush()
+                    p.wait(wait)
+            except Exception:  # noqa: BLE001
+                pass
+            if p.poll() is None:
+                try:
+                    p.kill()
+                    p.wait(2)
+                except Exception:  # noqa: BLE001
+                    pass
+        self._stop_feeders()
+        try:
+            self._alog and self._alog.close()
+        except OSError:
+            pass
+
+    def _mend_audio(self):
+        """A headset was unplugged or a device hiccuped: the picture keeps recording, only the sound recorder is restarted."""
+        if self.aproc is None or self.aproc.poll() is None or self._stop.is_set():
+            return
+        now = time.time()
+        self._afails = [t for t in self._afails if now - t < 60] + [now]
+        log, before = self._audio_log(), list(self.labels)
+        self._stop_audio()
+        if len(self._afails) > 6:
+            self.notes.append("Sound recording keeps failing, so clips have no sound until replay is turned off and on. " + log[-200:])
+            return
+        if len(self._afails) > 1:
+            fix = self._diagnose(log, audio_only=True)
+            fix and self.notes.append(fix)
+        nums = [int(f.stem.split("_")[2]) for f in self.dir.glob(f"aud_{self._aepoch:02d}_*.ts")]
+        try:
+            want = self.build_audio_cmd()[1]           # which tracks will there be now?
+            if want != before:
+                self._aepoch, nums = self._aepoch + 1, []
+            self._start_audio(max(nums, default=-1) + 1)
+            self.rec_from is not None and self._mark()
+        except RecorderError as e:
+            self.notes.append(f"Sound could not be restarted: {e}")
 
     def _read_progress(self, proc):
         """ffmpeg reports its frame counter twice a second: the one reliable sign that new video is really being made."""
@@ -354,7 +475,7 @@ class ReplayBuffer:
                 p.wait(3)
             except Exception:  # noqa: BLE001
                 pass
-        self._stop_feeders()
+        self._stop_audio()
         try:
             self._log and self._log.close()
         except OSError:
@@ -383,7 +504,7 @@ class ReplayBuffer:
                 notes.append(fix)
         raise RecorderError("Could not start even after auto-fix attempts.", "\n".join(notes))
 
-    def _diagnose(self, log: str) -> str | None:
+    def _diagnose(self, log: str, audio_only: bool = False) -> str | None:
         """Change one thing that explains the log. Capture changes are for this session only (see SESSION_ONLY)."""
         s = self.s
         if "tcp://127.0.0.1" in log and str(s.get("desktop_audio", "")).startswith("loop:"):
@@ -397,6 +518,8 @@ class ReplayBuffer:
                 s[key] = ""
                 self.changes[key] = ""
                 return f"{name} device '{dev}' could not be opened, so it was disabled."
+        if audio_only:
+            return None
         if self.gpu_direct():
             s["gpu_direct"] = self.changes["gpu_direct"] = False
             return "Direct GPU recording is not supported here, switched to the standard GPU path."
@@ -430,7 +553,7 @@ class ReplayBuffer:
             except subprocess.TimeoutExpired:
                 p.kill()
         self.proc = None
-        self._stop_feeders()
+        self._stop_audio(wait=3)
         try:
             self._log and self._log.close()
         except OSError:
@@ -465,6 +588,13 @@ class ReplayBuffer:
                                 f.unlink()
                             except OSError:
                                 pass
+                    try:                       # sound pieces older than the oldest picture piece
+                        old = next(f.stat().st_mtime for f in segs if _idx(f) >= cutoff) - self.SEG - 6
+                        for f in self.dir.glob("aud_*.ts"):
+                            f.stat().st_mtime < old and f.unlink()
+                    except (OSError, StopIteration):
+                        pass
+            self._mend_audio()
             if n % 5 == 0 and float(self.s.get("min_free_gb") or 0) > 0:
                 need = float(self.s["min_free_gb"])
                 if self.rec_from is not None:      # writing the finished recording needs room for a second copy
@@ -523,16 +653,23 @@ class ReplayBuffer:
 
     # -- saving -------------------------------------------------------------------
     def _ffmpeg_join(self, segs: list, out: Path, skip_bad=False):
-        """All pieces go through one pipe, so the original timestamps stay continuous: no hitch where two pieces meet."""
+        """All picture pieces go through one pipe, so their timestamps stay continuous: no hitch where two pieces meet.
+        The sound comes from its own file; both carry the same clock, so cutting both at the first picture keeps them in sync."""
+        sound, labels = self._sound_for(segs)
         cmd = [self.tools.ffmpeg, "-hide_banner", "-loglevel", "error", "-y"]
         cmd += ["-fflags", "+genpts+discardcorrupt"] if skip_bad else []
-        cmd += ["-f", "mpegts", "-i", "pipe:0", "-map", "0:v:0", "-map", "0:a?", "-c", "copy",
-                "-bsf:a", "aac_adtstoasc", "-avoid_negative_ts", "make_zero"]
+        cmd += ["-copyts", "-f", "mpegts", "-i", "pipe:0"]
+        if sound:
+            at = self._starts_at(segs[0])
+            cmd += ["-f", "mpegts", "-i", str(sound), "-map", "0:v:0", "-map", "1:a?", "-ss", f"{at:.6f}", "-t", f"{len(segs) * self.SEG:.3f}"]
+        else:
+            cmd += ["-map", "0:v:0"]
+        cmd += ["-c", "copy", "-bsf:a", "aac_adtstoasc", "-avoid_negative_ts", "make_zero"]
         if self.s.get("strip_metadata"):
             cmd += ["-map_metadata", "-1"]
         if self.s.get("codec") == "hevc" and out.suffix == ".mp4":
             cmd += ["-tag:v", "hvc1"]
-        for i, label in enumerate(self.labels):
+        for i, label in enumerate(labels if sound else []):
             cmd += [f"-metadata:s:a:{i}", f"title={label}", f"-metadata:s:a:{i}", f"handler_name={label}"]
         if out.suffix == ".mp4":
             cmd += ["-movflags", "+faststart"]
@@ -550,8 +687,42 @@ class ReplayBuffer:
                 except OSError:
                     pass
             code = p.wait()
+            try:
+                sound and sound.unlink()
+            except OSError:
+                pass
             err.seek(0)
             return code, err.read().decode("utf-8", "replace").strip()
+
+    def _starts_at(self, seg: Path) -> float:
+        """The first packet's decode time. Cutting any later (even between its decode and display time) loses a whole second."""
+        r = run([self.tools.ffprobe, "-v", "error", "-select_streams", "v:0", "-show_entries", "packet=pts_time,dts_time",
+                 "-read_intervals", "%+#1", "-of", "csv=p=0", str(seg)], timeout=20)
+        try:
+            stamps = [float(x) for x in r.stdout.strip().splitlines()[0].split(",") if x and x != "N/A"]
+            self._lead = max(stamps) - min(stamps)
+            return min(stamps) - 0.001
+        except (ValueError, IndexError):
+            raise RuntimeError("A piece of the video could not be read.")
+
+    def _sound_for(self, segs: list) -> tuple:
+        """The sound recorded during these pieces as one file, and its track names. (None, []) without sound."""
+        try:
+            a, b = segs[0].stat().st_mtime - self.SEG - 3, segs[-1].stat().st_mtime + 4
+            files = [(f.name, f) for f in self.dir.glob("aud_*.ts") if a <= f.stat().st_mtime <= b and f.stat().st_size > 0]
+        except OSError:
+            files = []
+        if not files:
+            return None, []
+        files.sort()
+        epoch = files[-1][0].split("_")[1]             # only the current set of tracks: mixing two sets would scramble them
+        out = self.dir / f"join_{time.time_ns()}.ts"
+        with open(out, "wb") as dst:
+            for name, f in files:
+                if name.split("_")[1] == epoch:
+                    with open(f, "rb") as src:
+                        shutil.copyfileobj(src, dst, 1 << 20)
+        return out, self.labels
 
     def _write(self, segs: list, out_dir: str, kind: str, game: str = "") -> Path:
         folder = Path(out_dir)
@@ -580,6 +751,14 @@ class ReplayBuffer:
             except OSError:
                 pass
 
+    def _remember(self, out: Path, segs: list):
+        """Real time of the clip's first frame, so the key and controller overlay can be drawn in exact sync."""
+        try:
+            # mpegts adds a fixed 1.4 s to every stamp (its default mux delay)
+            self.clip_times[str(out)] = self.t_zero + self._starts_at(segs[0]) + 0.001 + self._lead - 1.4 if self.t_zero else 0.0
+        except RuntimeError:
+            self.clip_times[str(out)] = 0.0
+
     def _duration(self, f: Path) -> float:
         try:
             return float(core.probe(self.tools, str(f)).get("duration") or 0) if f.stat().st_size > 1024 else 0.0
@@ -596,7 +775,10 @@ class ReplayBuffer:
         while self.running and time.time() < deadline:
             segs = self._segs()
             if segs and _idx(segs[-1]) > cur:
-                return [f for f in segs if _idx(f) <= cur]
+                done = [f for f in segs if _idx(f) <= cur]
+                if self.aproc:                   # sound arrives a moment after the picture: let the last bit come in
+                    time.sleep(max(0.0, min(done[-1].stat().st_mtime + 0.6 - time.time(), 0.6)))
+                return done
             time.sleep(0.04)
         return segs[:-1] if self.running else segs       # after a stop the last piece is complete too
 
@@ -625,7 +807,7 @@ class ReplayBuffer:
                 have = self._segs()
                 pin = max(_idx(have[-1]) - n, 0) if have else 0
                 self._pins.append(pin)
-            segs = [f for f in self._finished_pieces() if f.stat().st_size > 0]
+            segs = [f for f in self._finished_pieces()[-n:] if f.exists() and f.stat().st_size > 0]
             if self.s.get("fresh_clips"):
                 segs = [f for f in segs if _idx(f) > self._last_saved]
             tail: list = []                     # only an unbroken run of pieces that ends right now
@@ -639,6 +821,7 @@ class ReplayBuffer:
                 self._frozen = self._frozen or "the newest footage was too old to save"
                 raise RuntimeError("The capture had frozen, so no old footage was saved. It is restarting now.")
             out = self._write(tail, self.s["output_dir"], "clip", game)
+            self._remember(out, tail)
             self._last_saved = _idx(tail[-1])
             return out
         finally:
@@ -656,10 +839,13 @@ class ReplayBuffer:
             segs = self._segs()
             self.rec_from = _idx(segs[-1]) if segs else 0
             self.rec_started, self.rec_game = time.time(), game
-            try:
-                (self.dir / MARKER).write_text(json.dumps({"from": self.rec_from, "labels": self.labels, "game": game}), "utf-8")
-            except OSError:
-                pass
+            self._mark()
+
+    def _mark(self):
+        try:
+            (self.dir / MARKER).write_text(json.dumps({"from": self.rec_from, "labels": self.labels, "game": self.rec_game}), "utf-8")
+        except OSError:
+            pass
 
     def stop_recording(self, game: str = "") -> Path:
         """Write the recording to a file. If that fails its pieces are kept and rescued the next time cclips opens."""
@@ -694,6 +880,7 @@ class ReplayBuffer:
             raise NothingRecorded("Nothing was recorded.")
         try:
             out = self._write(segs, self.s["recordings_dir"], "recording", game)
+            self._remember(out, segs)
         except Exception as e:
             self._keep = True
             raise RuntimeError(f"{e}. The recording is not lost: cclips tries again the next time it opens.") from e

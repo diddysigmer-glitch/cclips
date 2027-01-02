@@ -4,6 +4,26 @@ Replay-buffer clipping, a built-in editor, a target-size compressor and one-clic
 
 ![cclips mascot](assets/mascot.png)
 
+## What's new in 1.4.0
+**Stutter with sound on: fixed**
+- Newer ffmpeg versions pause the screen capture whenever the sound runs a little behind, so clips played as short bursts with gaps (the status line showed up to "90% uneven"). Picture and sound are now recorded separately on one shared clock.
+- The screen now sets the capture pace. Before, a coarse Windows timer held capture at about 66 fps even at 120 or 144.
+- A microphone or headset that hangs or is unplugged can no longer freeze the picture. The sound recorder restarts by itself.
+- Sound and picture line up to within a few milliseconds.
+- "Target file size" exports with x264 work again on new ffmpeg versions.
+
+**New overlays, only in your clips**
+- Never shown over your game. Inputs are drawn into the finished clip in the background, in any capture mode including exclusive fullscreen.
+- Live preview on the Overlays page, with a demo or with your own inputs.
+- Controller designs: Xbox 360, Xbox One, Xbox Elite, PS3, PS4 and PS5, or automatic. Each trigger shows exactly how far it is pressed, in percent.
+- PS4 and PS5 pads are read directly, by cable or Bluetooth.
+- Keyboard layouts (WASD, numbers, arrows, fighting game, full keyboard, custom), mouse movement, wheel, side buttons and clicks per second.
+- Only the keys on your chosen layout are read. Inputs stay in memory and are never written to disk.
+
+**Also new**
+- Discord Rich Presence (Settings > Behaviour).
+- Notifications appear the moment you press the key, and you choose how long they stay (0.5 to 10 seconds).
+
 ## What's new in 1.3.0
 **Smoother clips**
 - Fixed a 13 to 27 ms hitch once a second in every saved clip. The buffer's pieces are now joined as one continuous stream, so every frame keeps its exact time.
@@ -80,7 +100,7 @@ Replay-buffer clipping, a built-in editor, a target-size compressor and one-clic
 | Compressor | Drop files in, pick a preset (Balanced, High quality, Small file HEVC, Share under 8/10/25/50 MB) or go custom: target file size, constant quality or target bitrate. H.264, HEVC, AV1 or VP9, software or GPU encoder, MP4/MKV/WebM, audio mixed, kept as tracks or removed. |
 | Queue | Every export and compression. Limits on how many run at once (Settings > Performance), cancel, show in folder, history. Heavy jobs wait while you are recording. |
 | Share | Uploads to a free host and copies a link anyone can open in a browser. Mixes audio and shrinks to the host's limit first. |
-| Overlays | Keyboard, mouse and controller overlays, input history and configurable combos. |
+| Overlays | Keyboard, mouse and controller overlays for your clips, with a live preview, input history and combos. |
 | Errors | Clip health scan + **auto-fix**, and the event log. |
 | Settings | Categories with a search box: Behaviour, Capture (H.264/HEVC, quality or bitrate, MP4/MKV, buffer segment length), Audio (devices and volumes), Hotkeys (clip F9, record F10, screenshot F11), Storage (folders, file name template, free-space guard, cache and clean-up), Performance, Appearance, Updates and ffmpeg. |
 
@@ -104,9 +124,12 @@ Checks: damaged/truncated files, index at the end of the file, non-H.264 video, 
 Repairs are verified before they replace the original; originals go to a hidden `.cclips_backup` folder. New clips are checked and repaired automatically (switch off on the Errors page). Recorder problems (missing audio device, GPU encoder or capture method failing) are repaired by falling back and are logged in the Event log.
 
 ## Overlays
-A transparent click-through window on top of your game, so it is recorded with **Whole display** capture. It is not recorded with *One window* capture, nor in true exclusive fullscreen; use borderless fullscreen for those games.
-Controller support is Xbox-compatible (XInput). PlayStation/Switch pads work through Steam Input or DS4Windows.
-Combos: name + comma-separated sequence + time window, e.g. `DOWN,RIGHT,A` or `LMB,LMB,RMB`. `CTRL+C` is a chord. Arrows and D-pad share tokens.
+Turn on "Add the overlay to my clips" on the Overlays page. The clip is saved clean and at once; then a job in the Queue draws the inputs into it (your graphics card does the encoding). "Keep a copy without the overlay" keeps both.
+Xbox pads use XInput. PS4 and PS5 pads are read directly. A PS3 pad needs a driver that makes it act like an Xbox pad. Xbox Elite paddles are not reported by Windows separately from the buttons they are mapped to.
+Combos: name + comma-separated sequence + time window, e.g. `DOWN,RIGHT,A` or `LMB,LMB,RMB`. `CTRL+C` is a chord.
+
+## Discord Rich Presence
+The application ID is `DISCORD_APP_ID` in `cclips_app/core.py`. Anyone can use their own in Settings > Behaviour. The picture comes from `assets/mascot_head.png` in this repository.
 
 ## Updates
 The refresh-circle button (top right) checks for updates on launch and every 6 h, spins while checking, and turns **green** with "Update available" when a newer version exists. Click it to open the download.
@@ -121,4 +144,4 @@ Settings, logs, thumbnails: `%APPDATA%\cclips`. Clips: `Videos\cclips` unless ch
 
 ## Publishing updates automatically (GitHub Actions)
 Push a tag and GitHub builds the installer and makes the release:
-`git tag v1.3.0` then `git push origin v1.3.0`. The workflow is in `.github/workflows/release.yml`.
+`git tag v1.4.0` then `git push origin v1.4.0`. The workflow is in `.github/workflows/release.yml`.
