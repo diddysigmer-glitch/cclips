@@ -14,7 +14,7 @@ from functools import lru_cache
 from pathlib import Path
 
 APP = "cclips"
-VERSION = "1.6.0"
+VERSION = "1.6.1"
 UPDATE_REPO = "diddysigmer-glitch/cclips"     # fixed: updates only ever come from this GitHub repo
 # Discord Rich Presence: the Application ID from https://discord.com/developers/applications. Put yours here to switch it on for everyone.
 DISCORD_APP_ID = "1588821967300067454"
@@ -120,7 +120,7 @@ DEFAULTS = dict(
     popup_corner="top-right",   # top-right | top-left | bottom-right | bottom-left
     hold_record=False,          # one key: tap = save replay, hold = start/stop recording
     hold_ms=700,
-    schema=4,
+    schema=5,
     discord=False,              # Discord Rich Presence
     discord_app_id="",          # your own application ID ("" = the built-in one)
     discord_game=False,         # also show the name of the game
@@ -132,8 +132,9 @@ DEFAULTS = dict(
     auto_install_updates=False,
     overlay=dict(
         enabled=False, keyboard=True, mouse=True, controller=True,
-        key_layout="WASD", keys="W,A,S,D,SHIFT,CTRL,SPACE,E,Q,R,F", position="Bottom left", margin=28,
+        key_layout="WASD", keys="Q W E R | SHIFT A S D F | CTRL SPACE", position="Bottom left", margin=28,
         pad_skin="auto", pad_position="Bottom right", pad_scale=100, trigger_pct=True, mouse_move=True, show_cps=True,
+        key_presets={},         # name -> keys
         scale=100, opacity=92, show_history=True, show_combos=True, accent="", recordings=True, keep_clean=False,
         combos=[dict(name="Quick combo", seq="LMB,LMB,RMB", window=900),
                 dict(name="Hadouken", seq="DOWN,RIGHT,A", window=700)],
@@ -180,9 +181,12 @@ class Settings(dict):
                 self["popup_ms"] = 2600
             self["schema"] = 3
         if saved and int(saved.get("schema", 0)) < 4:      # 1.4: the overlay moved from the screen into the clips, with real layouts
-            if self["overlay"].get("keys") != DEFAULTS["overlay"]["keys"]:
+            if self["overlay"].get("keys") not in ("W,A,S,D,SHIFT,CTRL,SPACE,E,Q,R,F", DEFAULTS["overlay"]["keys"]):
                 self["overlay"]["key_layout"] = "Custom"
             self["schema"] = 4
+            self.save()
+        if saved and int(saved.get("schema", 0)) < 5:      # 1.6.1: AMD cards have a new way to record on the card, so a "no" from before does not count
+            self["gpu_direct"], self["schema"] = True, 5
             self.save()
 
     def save(self):
@@ -206,6 +210,73 @@ def hide_path(p) -> None:
 
 # --------------------------------------------------------------------------- process priority
 _PRIO = {"idle": 0x00000040, "below": 0x00004000, "normal": 0, "above": 0x00008000}
+
+
+_JOB = None             # Windows job object that holds every helper; its handle lives exactly as long as cclips does
+
+
+def tie(proc):
+    """A helper must never outlive cclips. Windows ends everything in this job the moment cclips is gone, even after a crash or a
+    forced close in Task Manager. Without it a recorder keeps running unseen and slows the whole PC down. Returns `proc`."""
+    global _JOB
+    if not IS_WIN:
+        return proc
+    try:
+        import ctypes
+        from ctypes import wintypes as w
+        k = ctypes.WinDLL("kernel32", use_last_error=True)
+        k.CreateJobObjectW.restype, k.CreateJobObjectW.argtypes = w.HANDLE, [ctypes.c_void_p, w.LPCWSTR]
+        k.SetInformationJobObject.argtypes = [w.HANDLE, ctypes.c_int, ctypes.c_void_p, w.DWORD]
+        k.AssignProcessToJobObject.argtypes = [w.HANDLE, w.HANDLE]
+        if _JOB is None:
+            class Basic(ctypes.Structure):
+                _fields_ = [("a", ctypes.c_int64), ("b", ctypes.c_int64), ("LimitFlags", w.DWORD), ("c", ctypes.c_size_t), ("d", ctypes.c_size_t),
+                            ("e", w.DWORD), ("f", ctypes.c_size_t), ("g", w.DWORD), ("h", w.DWORD)]
+
+            class Extended(ctypes.Structure):
+                _fields_ = [("basic", Basic), ("io", ctypes.c_uint64 * 6), ("m", ctypes.c_size_t * 4)]
+            job, info = k.CreateJobObjectW(None, None), Extended()
+            info.basic.LimitFlags = 0x2000                     # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+            if not job or not k.SetInformationJobObject(job, 9, ctypes.byref(info), ctypes.sizeof(info)):
+                return proc
+            _JOB = job
+        k.AssignProcessToJobObject(_JOB, int(proc._handle))
+    except Exception:  # noqa: BLE001 - only a safety net
+        pass
+    return proc
+
+
+def stop_strays(root: Path) -> int:
+    """Recorders left running by an earlier cclips that crashed or was closed by force (up to 1.6.0 nothing ended them).
+    Only ffmpeg processes that write into cclips' own buffer folder are touched, never another program's ffmpeg."""
+    want, found = str(root).replace("\\", "/").lower().rstrip("/") + "/session_", []
+    try:
+        if IS_WIN:
+            r = run(["powershell", "-NoProfile", "-NonInteractive", "-Command",
+                     "Get-CimInstance Win32_Process -Filter \"Name='ffmpeg.exe'\" | Select-Object ProcessId,CommandLine | ConvertTo-Json -Compress"], timeout=25)
+            rows = json.loads(r.stdout or "[]")
+            rows = [(x["ProcessId"], x.get("CommandLine") or "") for x in (rows if isinstance(rows, list) else [rows])]
+        else:
+            rows = []
+            for p in Path("/proc").glob("[0-9]*/cmdline"):
+                try:
+                    rows.append((int(p.parent.name), p.read_bytes().replace(b"\0", b" ").decode("utf-8", "replace")))
+                except OSError:
+                    pass
+        for pid, line in rows:
+            line = line.replace("\\", "/").lower()
+            i = line.find(want)
+            if i >= 0 and "ffmpeg" in line and not line[i + len(want):].startswith(f"{os.getpid()}_"):
+                found.append(pid)
+        import signal
+        for pid in found:
+            try:
+                os.kill(pid, signal.SIGTERM)
+            except OSError:
+                pass
+    except Exception:  # noqa: BLE001
+        pass
+    return len(found)
 
 
 def prio_flags(level: str) -> int:
@@ -602,8 +673,8 @@ def frames_differ(a: bytes, b: bytes, level: int = 12, share: float = 0.02) -> b
     return sum(1 for x, y in zip(a, b) if abs(x - y) > level) > share * max(len(a), 1)
 
 
-def screen_sample(geom=None) -> bytes | None:
-    """A 64x36 greyscale look at the real screen, independent of ffmpeg. Windows only."""
+def screen_sample(geom=None, color: bool = False) -> bytes | None:
+    """A 64x36 greyscale (or BGRA) look at the real screen, independent of ffmpeg. Windows only."""
     if not IS_WIN:
         return None
     import ctypes
@@ -632,11 +703,41 @@ def screen_sample(geom=None) -> bytes | None:
         if g.GetDIBits(mem, bmp, 0, 36, buf, hdr, 0) != 36:
             return None
         raw = buf.raw
+        if color:
+            return raw
         return bytes((raw[i] + raw[i + 1] * 2 + raw[i + 2]) >> 2 for i in range(0, len(raw), 4))
     finally:
         g.DeleteObject(bmp)
         g.DeleteDC(mem)
         u.ReleaseDC(None, dc)
+
+
+def mean_color(raw: bytes | None, step: int = 4) -> tuple | None:
+    """Average blue, green and red of a small BGR(A) picture."""
+    n = len(raw) // step if raw else 0
+    return tuple(sum(raw[c::step]) / n for c in range(3)) if n else None
+
+
+def cpu_time(handle=None, pid: int = 0) -> float:
+    """Processor seconds a process has used so far; this program when nothing is given. 0 when it cannot be read."""
+    try:
+        if not IS_WIN:
+            if not pid:
+                import time as _t
+                return _t.process_time()
+            f = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()
+            return (int(f[11]) + int(f[12])) / os.sysconf("SC_CLK_TCK")
+        import ctypes
+        from ctypes import wintypes as w
+        k = ctypes.WinDLL("kernel32")
+        k.GetCurrentProcess.restype = w.HANDLE
+        k.GetProcessTimes.argtypes = [w.HANDLE] + [ctypes.POINTER(w.FILETIME)] * 4
+        t = [w.FILETIME() for _ in range(4)]
+        if not k.GetProcessTimes(w.HANDLE(int(handle)) if handle else k.GetCurrentProcess(), *[ctypes.byref(x) for x in t]):
+            return 0.0
+        return sum((x.dwHighDateTime << 32) + x.dwLowDateTime for x in t[2:]) / 1e7
+    except (OSError, ValueError, IndexError):
+        return 0.0
 
 
 def screen_is_moving(geom=None) -> bool:

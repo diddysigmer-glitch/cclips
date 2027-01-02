@@ -533,7 +533,9 @@ class SettingsPage(QWidget):
         self.gpu = Switch()
         self.gpu.setChecked(bool(s.get("prefer_gpu", True)))
         self.row(5, "Use graphics card to record", self.gpu, "Encodes on NVENC / AMF / QuickSync when one works, so the CPU stays free for the game. This is the biggest fix for stutter.", "gpu nvenc stutter lag encoder")
-        self.row(5, "Recorder priority", self.rec_prio, "Automatic puts the recorder ahead of the game only when the graphics card does the encoding, so it is never starved and costs almost nothing.", "cpu stutter lag fps priority")
+        self.load_lbl = muted("Measuring...")
+        self.row(5, "CPU use right now", self.load_lbl, "The whole processor is 100%, like in Task Manager.", "cpu usage resources load lag")
+        self.row(5, "Recorder priority", self.rec_prio, "Automatic gives the recorder no priority over your game. Above normal can make clips steadier when the CPU is full, but it can cost game fps and make the mouse jumpy.", "cpu stutter lag fps priority")
         self.job_prio = QComboBox()
         for label, v in (("Lowest (background)", "idle"), ("Below normal (recommended)", "below"), ("Normal", "normal")):
             self.job_prio.addItem(label, v)
@@ -541,6 +543,17 @@ class SettingsPage(QWidget):
         self.row(5, "Export priority", self.job_prio, "Exports and compressions run behind everything else.", "cpu stutter lag priority")
         self.job_threads = SliderField(0, 16, int(s["job_threads"]), 1, zero_text="Automatic", width=220)
         self.row(5, "Export CPU threads", self.job_threads, "Cap how many CPU threads exports may use. Automatic uses as many as are free.", "cpu threads cores")
+
+    def show_load(self, app: float, rec: float, rb):
+        t = f"cclips: {app + rec:.1f}%   (recording {rec:.1f}%, window {app:.1f}%)"
+        if rb:
+            s = rb.s
+            way = ("Everything happens on your graphics card." if rb.gpu_direct() else "The processor converts the picture, the graphics card encodes it."
+                   if s["encoder"] != "libx264" else "The processor does the encoding. Turn on the graphics card above if you can.")
+            t += f"\n{way}  {s['fps']} frames / s" + (", fewer frames use less" if int(s["fps"]) > 60 and not rb.gpu_direct() else "")
+        else:
+            t += "\nReplay is off. Turn it on to see what recording uses."
+        self.load_lbl.setText(t)
 
     # ------------------------------------------------------------------ Appearance
     def _build_appearance(self, s):

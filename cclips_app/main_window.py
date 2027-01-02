@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import sys
 import time
+import os
 import webbrowser
 from pathlib import Path
 
@@ -580,12 +581,17 @@ class MainWindow(QMainWindow):
         o = self.ctx.settings["overlay"]
         log = self.hub.log.cut(t0 - 2, time.time())
         cfg, tools, q = core.json.loads(core.json.dumps(o)), self.ctx.tools, int(self.ctx.settings["quality"])
+        if o["controller"] and not any(x[4]["on"] for x in log.s):
+            self.ctx.log("Overlay", "No controller was seen during this clip, so none was drawn. Check it with \"Live\" on the Overlays page.", "info")
         what = "Recording" if kind == "rec_saved" else "Clip"
+
+        def in_game():
+            return bool(self.ctx.buffer)
 
         def work(emit, cancel):
             if hidden:
-                return overlay_burn.finish(tools, path, t0, log, cfg, emit, cancel, q, keep_clean=bool(o["keep_clean"]))
-            return dict(overlay_burn.burn(tools, path, t0, log, cfg, emit, cancel, q, bool(o["keep_clean"])), problem="")
+                return overlay_burn.finish(tools, path, t0, log, cfg, emit, cancel, q, keep_clean=bool(o["keep_clean"]), gentle=in_game)
+            return dict(overlay_burn.burn(tools, path, t0, log, cfg, emit, cancel, q, bool(o["keep_clean"]), in_game), problem="")
 
         def done(res):
             out = res.get("out", path)
@@ -604,6 +610,12 @@ class MainWindow(QMainWindow):
     def _keep_time(self):
         rb = self.ctx.buffer or self._starting_rb
         if rb and rb.needs_tick():
+            # Waiting for a first frame or a save: nudge until it is there. A still desktop: one nudge, then wait for the recorder to
+            # report it, instead of repainting 10 times in a row next to your cursor.
+            if not rb.hurry and time.time() - getattr(self, "_nudged", 0.0) < 1.5:
+                self.ticker.isVisible() and self.ticker.hide()
+                return
+            self._nudged = time.time()
             self.ticker.tick(int(self.ctx.settings["display_index"]))
         elif self.ticker.isVisible():
             self.ticker.hide()                  # one repaint is enough; it never stays on the screen
@@ -738,7 +750,19 @@ class MainWindow(QMainWindow):
         return "" if t.lower() in ("", "cclips") or t.lower().startswith("cclips") else t
 
     def save_clip(self):
-        rb = self.rb
+        rb, old = self.rb, getattr(self, "_parked", None)
+        if old and (not rb or time.time() - rb.t_start < 4):       # the capture has just restarted: the moment is in the footage before it
+            game, tools, hold = self._game(), self.ctx.tools, self._wants_overlay()
+            self.notify("busy", "Clipping...", "The moments before the capture restarted")
+
+            def lost(m):
+                self.ctx.log("Save clip", m)
+                self.notify("error", "Clip not saved", m)
+            self._save_task(lambda e, c: self._described(tools, old.save_parked(game, hold)), lambda r: self._clip_saved(*r, rb=old), lost)
+            return
+        if not rb and (self._starting or self.ctx.buffer):
+            self.notify("warn", "Capture is restarting", "Try again in a few seconds")
+            return
         if not rb:
             self.toast.show_msg("Turn replay on first.")
             self.notify("warn", "Replay is off", "Nothing to save yet. Turn it on in cclips")
@@ -830,6 +854,7 @@ class MainWindow(QMainWindow):
         self._watch_inputs()
         self._discord()
         rb = self.ctx.buffer
+        self._measure_load(rb)
         while rb and rb.notes:
             self.ctx.log("Sound", rb.notes.pop(0))
         if rb:
@@ -840,6 +865,31 @@ class MainWindow(QMainWindow):
                 rb.low_disk = False
                 self._low_disk(rb)
         self._refresh_status()
+
+    def _measure_load(self, rb):
+        """How much of the whole processor cclips uses, the same number Task Manager shows. Counted only while it is on the screen."""
+        pg = self.pages["settings"]
+        if not pg.load_lbl.isVisible():
+            self._load = None
+            return
+        now = (time.time(), core.cpu_time(), rb.cpu_time() if rb else 0.0, rb)
+        old, self._load = getattr(self, "_load", None), now
+        if old and now[0] - old[0] > 0.2:
+            span = (now[0] - old[0]) * (os.cpu_count() or 1)
+            app = max(now[1] - old[1], 0) / span * 100
+            rec = max(now[2] - old[2], 0) / span * 100 if old[3] is rb else 0.0
+            pg.show_load(app, rec, rb)
+
+    def _park(self, rb):
+        old, self._parked = getattr(self, "_parked", None), rb
+        old and old.unpark()
+        rb.park()
+
+        def drop():
+            rb.unpark()
+            if self._parked is rb:
+                self._parked = None
+        QTimer.singleShot(int(self.ctx.settings["buffer_seconds"]) * 1000, drop)
 
     def _low_disk(self, rb: ReplayBuffer):
         self.ctx.log("Disk space", "Your drive is nearly full, so cclips stopped while there is still room to save.")
@@ -857,7 +907,7 @@ class MainWindow(QMainWindow):
             self._save_task(lambda e, c: self._described(tools, rb.salvage(game)), lambda r: self._clip_saved(*r, kind="rec_saved", rb=rb),
                             lambda m: (self.ctx.log("Recording", m), self.notify("error", "Recording not saved yet", m)))
         else:
-            rb.stop()                                 # clears its session folder
+            self._park(rb)                            # its footage stays for a while: see save_clip
         self.died_times = [x for x in getattr(self, "died_times", []) if now - x < 180] + [now]
         n, fix = len(self.died_times), None
         over = {}
@@ -866,8 +916,9 @@ class MainWindow(QMainWindow):
                 # one freeze is normal (alt-tab, display change). Only a capture that keeps freezing gets a steadier method, for this session.
                 if n >= 5 and s["encoder"] != "libx264":
                     over, fix = dict(capture="gdigrab", gpu_direct=False), "The capture keeps freezing, using GDI capture for now."
-                elif n >= 3:
-                    over, fix = dict(gpu_direct=False), "The capture froze several times, using the standard GPU path for now."
+                elif n >= 3 or rb.bad_gpu:
+                    over = dict(gpu_direct=False)
+                    fix = "The picture made on the graphics card looked wrong, using the standard path for now." if rb.bad_gpu else "The capture froze several times, using the standard GPU path for now."
             else:
                 fix = rb._diagnose(err)
                 self._keep_fixes(rb)

@@ -1,8 +1,14 @@
 """Global hotkeys. One listener, a tiny state machine: plain keys fire on press; in 'one key' mode the replay key
-fires on release when tapped and starts/stops a recording when held."""
+fires on release when tapped and starts/stops a recording when held.
+
+On Windows the chosen keys are looked at 100 times a second. There is no keyboard hook: a hook puts a program in the path of every key
+press on the PC, so a busy moment in cclips could delay or lose keys meant for others (Stream Deck, media keys, games)."""
 from __future__ import annotations
 
 import threading
+import time
+
+from .core import IS_WIN
 
 _ALIASES = {"control": "ctrl", "win": "cmd", "meta": "cmd", "super": "cmd", "windows": "cmd", "return": "enter",
             "escape": "esc", "del": "delete", "option": "alt"}
@@ -27,6 +33,65 @@ def norm_key(key) -> str:
         return chr(vk)
     ch = getattr(key, "char", None)
     return ch.lower() if ch else str(vk)
+
+
+# key name -> Windows key code
+VKS = {**{f"f{i}": 0x6F + i for i in range(1, 25)}, **{chr(c).lower(): c for c in range(0x41, 0x5B)}, **{chr(c): c for c in range(0x30, 0x3A)},
+       "ctrl": 0x11, "shift": 0x10, "alt": 0x12, "cmd": 0x5B, "space": 0x20, "enter": 0x0D, "tab": 0x09, "esc": 0x1B, "backspace": 0x08,
+       "delete": 0x2E, "ins": 0x2D, "insert": 0x2D, "home": 0x24, "end": 0x23, "pgup": 0x21, "page_up": 0x21, "pgdown": 0x22, "page_down": 0x22,
+       "up": 0x26, "down": 0x28, "left": 0x25, "right": 0x27, "pause": 0x13, "print": 0x2C, "print_screen": 0x2C, "scrolllock": 0x91, "scroll_lock": 0x91,
+       "capslock": 0x14, "caps_lock": 0x14, "numlock": 0x90, "num_lock": 0x90, "menu": 0x5D}
+MODS = ("ctrl", "shift", "alt", "cmd")
+
+
+def vk_of(name: str) -> int:
+    """Windows key code of a key name, 0 when unknown."""
+    if name in VKS:
+        return VKS[name]
+    if len(name) == 1 and IS_WIN:                      # punctuation sits on different keys on different keyboards
+        import ctypes
+        r = ctypes.WinDLL("user32").VkKeyScanW(ctypes.c_wchar(name)) & 0xFFFF
+        return 0 if r == 0xFFFF else r & 0xFF
+    return 0
+
+
+class KeyPoller(threading.Thread):
+    """Looks at the chosen keys only, and reports presses and releases to the tracker."""
+
+    def __init__(self, tracker, keys: dict, state=None, pause: float = 0.01):
+        super().__init__(daemon=True)
+        self.tr, self.pause, self.quit = tracker, pause, threading.Event()
+        self.keys = sorted(keys.items(), key=lambda kv: kv[0] not in MODS)          # Ctrl, Shift and friends first, so combinations work
+        self.down: set = set()
+        if state is None:
+            import ctypes
+            state = ctypes.WinDLL("user32").GetAsyncKeyState
+            state.restype, state.argtypes = ctypes.c_short, [ctypes.c_int]
+        self.state = state
+
+    def look(self):
+        for name, vk in self.keys:
+            s = self.state(vk)
+            held = bool(s & 0x8000)
+            if held and name not in self.down:
+                self.down.add(name)
+                self.tr.press(name)
+            elif not held and name in self.down:
+                self.down.discard(name)
+                self.tr.release(name)
+            elif not held and s & 1 and name not in MODS:       # pressed and let go between two looks (macro keys are that fast)
+                self.tr.press(name)
+                self.tr.release(name)
+
+    def run(self):
+        for _, vk in self.keys:
+            self.state(vk)                             # forget what was pressed before
+        while not self.quit.is_set():
+            self.look()
+            time.sleep(self.pause)
+
+    def stop(self):
+        self.quit.set()
 
 
 class Binding:
@@ -94,7 +159,6 @@ class HotkeyManager:
     def set(self, clip: str, rec: str, shot: str = "", hold: bool = False, hold_ms: int = 700) -> str | None:
         self.stop()
         try:
-            from pynput import keyboard
             tr = KeyTracker(hold_ms / 1000.0)
             if hold:       # one key: tap saves a clip, hold starts/stops a recording
                 tr.add(Binding(parse_combo(clip), on_tap=self.bridge.clip.emit, on_hold=self.bridge.record.emit, on_down=self.bridge.down.emit))
@@ -104,6 +168,13 @@ class HotkeyManager:
             if shot:
                 tr.add(Binding(parse_combo(shot), on_press=self.bridge.shot.emit))
             self.tracker = tr
+            names = {k for b in tr.bindings for k in b.combo}
+            codes = {k: vk_of(k) for k in names} if IS_WIN else {}
+            if IS_WIN and all(codes.values()):
+                self.listener = KeyPoller(tr, codes)
+                self.listener.start()
+                return None
+            from pynput import keyboard               # other systems, and the rare key without a known code
             self.listener = keyboard.Listener(on_press=lambda k: tr.press(norm_key(k)), on_release=lambda k: tr.release(norm_key(k)))
             self.listener.daemon = True
             self.listener.start()

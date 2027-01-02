@@ -231,6 +231,15 @@ for key, _ in NAV:
             check("but not while you type in a text box", ed.l_text.text() == "ab" and len(tl.segs) == 1)
             ed.undo(); ed.undo(); ed.undo()
         shot(key)
+ov = win.pages["overlay"]; win.goto("overlay"); oc = s["overlay"]
+ov.layout_cb.setCurrentIndex(ov.layout_cb.findData("Custom")); ov.keys.setText("q w e | a s d space"); ov.keys.textEdited.emit(ov.keys.text())
+check("custom keys need only spaces", [[k for k, _ in r] for r in __import__("cclips_app.overlay", fromlist=["x"]).layout_rows(oc)] == [["Q", "W", "E"], ["A", "S", "D", "SPACE"]])
+ov.preset_name.setText("My game"); ov.save_preset()
+check("a custom layout can be saved and named", oc["key_layout"] == "preset:My game" and oc["key_presets"] == {"My game": "Q W E | A S D SPACE"} and ov.layout_cb.currentText() == "My game", oc["key_presets"])
+ov.layout_cb.setCurrentIndex(ov.layout_cb.findData("WASD")); ov.layout_cb.setCurrentIndex(ov.layout_cb.findData("preset:My game"))
+ov.keys.setText("Z X"); ov.keys.textEdited.emit("Z X"); ov.preset_name.setText("Fighter"); ov.save_preset(); wait(lambda: False, .4); shot("overlay_preset")
+check("presets can be changed and renamed", oc["key_presets"] == {"Fighter": "Z X"} and ov.keys.text() == "Z X", oc["key_presets"])
+ov.delete_preset(); check("and deleted", oc["key_presets"] == {} and oc["key_layout"] == "WASD")
 cv = win.pages["convert"]
 clip_ = str(sorted(Path(home, "clips").glob("*.mp4"))[0])
 win.pages["clips"].refresh(); win.pages["clips"].list.setCurrentRow(3)

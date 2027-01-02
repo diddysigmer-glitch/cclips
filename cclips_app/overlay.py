@@ -3,23 +3,25 @@ drawing goes into finished clips (overlay_burn) and into the live preview on the
 from __future__ import annotations
 
 import math
+import re
 from collections import deque
 
 from PySide6.QtCore import QPointF, QRectF, Qt
-from PySide6.QtGui import QColor, QFont, QFontMetricsF, QLinearGradient, QPainter, QPainterPath, QPen, QPolygonF, QRadialGradient
+from PySide6.QtGui import QFontMetricsF, QColor, QFont, QLinearGradient, QPainter, QPainterPath, QPen, QPolygonF
 
 from . import theme
-from .inputs import EMPTY, NO_PAD
+from .inputs import EMPTY, NO_PAD, VK
 
 ANCHORS = ["Top left", "Top center", "Top right", "Bottom left", "Bottom center", "Bottom right"]
-PADS = [("Automatic", "auto"), ("Xbox 360", "x360"), ("Xbox One", "xone"), ("Xbox Elite", "elite"), ("PS3", "ps3"), ("PS4", "ps4"), ("PS5", "ps5")]
-SKIN = {  # body top/bottom, edge, parts, text on parts, sticks
-    "x360": ("#f4f5f7", "#c9ccd3", "#9ea3ad", "#3a3d45", "#ffffff", "#50545e"),
-    "xone": ("#2d2f35", "#17181c", "#44474f", "#0e0f12", "#ffffff", "#3a3d45"),
-    "elite": ("#3a3b40", "#131417", "#8d9098", "#0b0c0e", "#ffffff", "#a9adb6"),
-    "ps3": ("#26272b", "#101114", "#3c3e45", "#060708", "#e8e9ec", "#33353b"),
-    "ps4": ("#33353b", "#1b1c20", "#484b53", "#0e0f12", "#e8e9ec", "#3e4149"),
-    "ps5": ("#fbfcfe", "#d4d8e0", "#a9afba", "#f3f5f9", "#5a606c", "#2a2c32"),
+PADS = [("Automatic", "auto"), ("cclips white", "pro"), ("Xbox 360", "x360"), ("Xbox One", "xone"), ("Xbox Elite", "elite"), ("PS3", "ps3"), ("PS4", "ps4"), ("PS5", "ps5")]
+SKIN = {  # shell, bumpers and d-pad, buttons, letters, stick well, grips
+    "pro": ("#f1f1f3", "#33363e", "#cfd1d6", "#6d717b", "#d3d5da", "#e2e3e7"),
+    "x360": ("#e9eaed", "#a7abb4", "#d2d4d9", "#5f636d", "#c3c6cd", "#dcdee2"),
+    "xone": ("#24262c", "#3d4049", "#33363e", "#e8e9ec", "#15161a", "#1c1e23"),
+    "elite": ("#2b2d33", "#aeb2bb", "#3b3e46", "#e8e9ec", "#17181c", "#1a1b1f"),
+    "ps3": ("#1d1e22", "#3a3c44", "#31333a", "#dcdee3", "#101114", "#17181b"),
+    "ps4": ("#2c2e35", "#494c56", "#3a3d45", "#e8e9ec", "#17181c", "#24262c"),
+    "ps5": ("#f3f4f6", "#c3c7cf", "#d9dce1", "#6b707b", "#3a3d45", "#1d1e23"),
 }
 FACE = {"A": "#5fd35f", "B": "#ff5252", "X": "#4aa3ff", "Y": "#ffcf3f"}
 PS_COL = {"A": "#7fb2ff", "B": "#ff6b6b", "X": "#f39ad0", "Y": "#4fd6b0"}
@@ -44,13 +46,34 @@ LAYOUTS = {
 }
 
 
+PRESET = "preset:"          # layout names of saved key sets start with this
+
+
+def split_keys(text: str) -> list:
+    """Keys as typed: a space between them is enough, commas work too. "WASD" means W A S D. "|" starts a new row."""
+    out = []
+    for k in re.split(r"[\s,]+", str(text).replace("|", " | ").strip().upper()):
+        if k and k != "|" and k not in VK and len(k) > 1 and all(c in VK for c in k):
+            out += list(k)
+        elif k:
+            out.append(k)
+    return out
+
+
 def layout_rows(cfg: dict) -> list:
     name = cfg.get("key_layout", "WASD")
-    if name != "Custom":
+    if name.startswith(PRESET):
+        text = cfg.get("key_presets", {}).get(name[len(PRESET):], "")
+    elif name == "Custom":
+        text = cfg.get("keys", "")
+    else:
         return LAYOUTS.get(name, LAYOUTS["WASD"])
-    keys = [k.strip().upper() for k in str(cfg.get("keys", "")).split(",") if k.strip()][:60]
     rows, row, w = [], [], 0.0
-    for k in keys:
+    for k in split_keys(text)[:60]:
+        if k == "|":                                   # a new row
+            row and rows.append(row)
+            row, w = [], 0.0
+            continue
         kw = 4.0 if k == "SPACE" else 1.0 if len(k) <= 2 else min(1.0 + 0.22 * (len(k) - 2), 2.0)
         if row and w + kw > 7.01:
             rows.append(row)
@@ -68,7 +91,8 @@ def wanted_keys(cfg: dict) -> list:
 def parse_combos(combos: list) -> list:
     out = []
     for c in combos:
-        steps = [[p.strip() for p in s.split("+") if p.strip()] for s in str(c.get("seq", "")).upper().split(",") if s.strip()]
+        seq = re.sub(r"\s*\+\s*", "+", str(c.get("seq", "")).upper())          # steps are separated by spaces or commas
+        steps = [[p for p in s.split("+") if p] for s in re.split(r"[\s,]+", seq) if s]
         steps = [s for s in steps if s]
         if steps and c.get("name"):
             out.append((c["name"], steps, max(int(c.get("window", 800)), 100) / 1000.0))
@@ -95,7 +119,7 @@ class OverlayRenderer:
         self.flash, self.wheel, self.down = None, (0, -9.0), frozenset()
         self.mx = self.my = 0.0
         self.combos = parse_combos(cfg.get("combos", []))
-        self.skin = "xone" if cfg.get("pad_skin", "auto") == "auto" else cfg["pad_skin"]
+        self.skin = "pro" if cfg.get("pad_skin", "auto") == "auto" else cfg["pad_skin"]
         t = theme.current or theme.resolve("Six")
         self.acc = QColor(cfg.get("accent") or t["accent"])
         self.on = QColor("#0b0d12" if theme._lum(self.acc.name()) > 0.62 else "#ffffff")
@@ -130,7 +154,7 @@ class OverlayRenderer:
         self.mx += (vx - self.mx) * a
         self.my += (vy - self.my) * a
         if self.cfg.get("pad_skin", "auto") == "auto" and pad["on"]:
-            self.skin = {"ps4": "ps4", "ps5": "ps5"}.get(pad["kind"], "xone")
+            self.skin = {"ps4": "ps4", "ps5": "ps5"}.get(pad["kind"], "pro")
 
     def _pressed(self, tok: str, now: set):
         t = self.t
@@ -165,7 +189,7 @@ class OverlayRenderer:
         kh = len(self.rows) * self.ku
         mw, mh = (self.ku * 2.0, self.ku * 3.0) if c.get("mouse", True) else (0, 0)
         gap = self.ku * 0.45 if kw and mw else 0
-        pw, ph = (self.pu * 100, self.pu * 86) if c.get("controller", True) else (0, 0)
+        pw, ph = (self.pu * 100, self.pu * 99) if c.get("controller", True) else (0, 0)
         hist, comb = c.get("show_history", True), c.get("show_combos", True)
         hh, ch = (self.ku * 0.95 if hist else 0), (self.ku * 1.0 if comb else 0)
         main = bool(kw or mw)
@@ -302,13 +326,13 @@ class OverlayRenderer:
             p.setPen(QColor(255, 255, 255, 235))
             p.drawText(box, Qt.AlignCenter, f"{len(self.clicks['LMB'])} | {len(self.clicks['RMB'])} CPS")
 
-    # ------------------------------------------------------------------ controllers (100 units wide, body starts at y = 16)
+    # ------------------------------------------------------------------ controllers (100 units wide, triggers on top)
     @staticmethod
     def _body(skin: str) -> QPainterPath:
         q = QPainterPath()
         def c(*a):
             q.cubicTo(*(QPointF(a[i], a[i + 1]) for i in range(0, 6, 2)))
-        if skin in ("x360", "xone", "elite"):
+        if skin in ("pro", "x360", "xone", "elite"):
             q.moveTo(25, 20)
             c(32, 17, 38, 18, 42, 20); q.lineTo(58, 20); c(62, 18, 68, 17, 75, 20)
             c(86, 24, 92, 42, 96.500, 60); c(100, 76, 91, 83, 83, 74); c(77, 67, 73, 62, 66, 62); q.lineTo(34, 62)
@@ -327,152 +351,165 @@ class OverlayRenderer:
         return q
 
     def _pad(self, p, r):
+        """Solid controller seen from the front. Triggers stand above it with a curved gauge each; everything pressed turns accent."""
         s, pad = self.skin, self.st[4] if self.st[4] else NO_PAD
-        top, bot, edge, part, ink, stick = (QColor(x) for x in SKIN[s])
-        ps = s.startswith("ps")
-        lit, heat = (lambda base, tok: self._lit(base, "p:" + tok)), (lambda tok: self.heat.get("p:" + tok, 0.0))
+        shell, trim, key, ink, well, wing = (QColor(x) for x in SKIN[s])
+        ps, acc = s.startswith("ps"), self.acc
+        light = theme._lum(SKIN[s][0]) > .5
+        heat = lambda tok: self.heat.get("p:" + tok, 0.0)  # noqa: E731
+        lit = lambda base, tok: self._lit(QColor(base), "p:" + tok)  # noqa: E731
         p.save()
         p.translate(r.topLeft())
         p.scale(self.pu, self.pu)
-        p.setOpacity(1.0 if pad["on"] else 0.45)
-        pen = QPen(edge, .5)
+        p.setOpacity(1.0 if pad["on"] else 0.55)
+        line = QPen(QColor(0, 0, 0, 38) if light else QColor(255, 255, 255, 34), .5)
 
-        def text(rect, t, px, col):
+        def text(rect, t, px, col, outline=False):
             p.save()
             p.translate(rect.center())
             p.scale(.1, .1)                                   # big font, small scale: crisp at any size
-            p.setFont(_font(px * 10)); p.setPen(col)
-            p.drawText(QRectF(-300, -100, 600, 200), Qt.AlignCenter, t)
+            f = _font(px * 10)
+            if outline:                                       # readable on any game: dark edge around the letters
+                path = QPainterPath()
+                fm = QFontMetricsF(f)
+                path.addText(QPointF(-fm.horizontalAdvance(t) / 2, fm.capHeight() / 2), f, t)
+                p.setPen(QPen(QColor(8, 9, 12, 210), px * 2.4, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin)); p.setBrush(Qt.NoBrush); p.drawPath(path)
+                p.setPen(Qt.NoPen); p.setBrush(col); p.drawPath(path)
+            else:
+                p.setFont(f); p.setPen(col)
+                p.drawText(QRectF(-300, -100, 600, 200), Qt.AlignCenter, t)
             p.restore()
-        # triggers: real shapes behind the bumpers. Same centre and width as the
-        # bumpers; they press straight down into them and fill up with the exact amount.
-        shell = {"x360": ("#8f949f", "#5d616b"), "ps5": ("#4a4e58", "#24262c")}.get(s, ("#4b4e57", "#1a1b1f"))
+
+        def mix(a, b, k):
+            a, b = QColor(a), QColor(b)
+            return QColor(*(int(x + (y - x) * k) for x, y in zip((a.red(), a.green(), a.blue()), (b.red(), b.green(), b.blue()))))
+
+        # ---- triggers and their gauges
         for tok, side, v in (("LT", -1, pad["lt"]), ("RT", 1, pad["rt"])):
             p.save()
-            p.translate(50 + side * 26, 14 + 2.6 * v)
+            p.translate(50 + side * 24, 1.5 * v)
             p.scale(side, 1)                                   # drawn once for the right, mirrored for the left
-            tr = QPainterPath()
-            if ps:                                             # short and rounded, with a lip
-                tr.moveTo(-11.4, 2); tr.cubicTo(QPointF(-11.8, -6), QPointF(-9, -12), QPointF(-1.5, -12.5)); tr.cubicTo(QPointF(5.5, -13), QPointF(11, -9.5), QPointF(11.4, 2))
-            else:                                              # tall, curving outwards to a tip
-                tr.moveTo(-11.4, 2); tr.cubicTo(QPointF(-11.6, -5), QPointF(-9.5, -12.5), QPointF(-2.5, -13.8)); tr.cubicTo(QPointF(4, -14.8), QPointF(10.8, -11), QPointF(11.4, 2))
-            tr.closeSubpath()
-            g = QLinearGradient(0, -14, 0, 2)
-            g.setColorAt(0, QColor(shell[0]).darker(100 + int(25 * v))); g.setColorAt(1, QColor(shell[1]))
-            p.setPen(QPen(edge, .6)); p.setBrush(g); p.drawPath(tr)
-            if v > .004:                                       # fills from the bottom, like a level
-                p.setClipPath(tr)
-                top_y = 2 - 16.5 * v
-                g = QLinearGradient(0, top_y, 0, 2); g.setColorAt(0, self.acc.lighter(115)); g.setColorAt(1, self.acc.darker(125))
-                p.fillRect(QRectF(-14, top_y, 30, 18), g)
-                p.setClipping(False)
-                p.setPen(QPen(self.acc.lighter(130), .5)); p.setBrush(Qt.NoBrush); p.drawPath(tr)
-            p.setPen(QPen(QColor(255, 255, 255, 60), .7, Qt.SolidLine, Qt.RoundCap)); p.setBrush(Qt.NoBrush)      # a highlight along the curve
-            p.drawArc(QRectF(-8, -12.3, 15, 12), 60 * 16, 75 * 16)
+            fin = QPainterPath()
+            if ps:                                             # broad and round
+                fin.moveTo(-8.4, 21.5); fin.cubicTo(QPointF(-8.4, 13), QPointF(-6.5, 5.5), QPointF(-.5, 5.2)); fin.cubicTo(QPointF(5.8, 5), QPointF(8.3, 12), QPointF(8.8, 23.5))
+            else:                                              # tall, with a curved tip
+                fin.moveTo(-8, 21.5); fin.cubicTo(QPointF(-6.6, 13), QPointF(-5, 4.2), QPointF(-.6, 3.4)); fin.cubicTo(QPointF(4.8, 2.6), QPointF(7.8, 9), QPointF(8.6, 23.5))
+            fin.closeSubpath()
+            p.setPen(Qt.NoPen); p.setBrush(mix("#a2a5ac" if light else "#5b5e67", acc, min(v * 1.05, 1))); p.drawPath(fin)
+            p.setClipPath(fin)                                 # the inner side is in shade
+            p.setBrush(QColor(0, 0, 0, 34)); p.drawPath(fin.translated(-4.2, 2.2))
             p.restore()
-            text(QRectF(50 + side * 26 - 9, 3.6 + 2.2 * v, 18, 6), self._name("p:" + tok), 4.2, QColor("#ffffff"))
-            if self.cfg.get("trigger_pct", True):              # the number stands beside the trigger, so it can always be read
-                box = QRectF(50 + side * 6.9 - 6.5, 4.2, 13, 7)
-                p.setPen(Qt.NoPen); p.setBrush(QColor(18, 19, 23, 225)); p.drawRoundedRect(box, 2.4, 2.4)
-                text(box, f"{round(v * 100)}%", 4.1, self.acc.lighter(125) if v > .004 else QColor(255, 255, 255, 190))
-        # bumpers peek out behind the body
-        for tok, x in (("LB", 12), ("RB", 64)):
-            b = QRectF(x, 13.6, 24, 9)
-            p.setPen(pen); p.setBrush(lit(part if s != "ps5" else QColor("#dfe3ea"), tok)); p.drawRoundedRect(b, 3.6, 3.6)
-            text(QRectF(x, 13.7, 24, 5), self._name("p:" + tok), 3.2, self.on if heat(tok) > .5 else ink if s != "ps5" else QColor("#3b404a"))
+            text(QRectF(50 + side * 24 - 6, 16.2 + 1.5 * v, 12, 5), self._name("p:" + tok), 3.5, QColor(255, 255, 255, 235))
+            if self.cfg.get("trigger_pct", True):
+                box = QRectF(50 + side * 29 - 19, 3.4, 38, 38)
+                a0, span = (208, -116) if side < 0 else (-28, 116)          # from the shoulder up to the top
+                p.setBrush(Qt.NoBrush)
+                p.setPen(QPen(QColor(20, 21, 26, 215), 2.5, Qt.SolidLine, Qt.RoundCap)); p.drawArc(box, a0 * 16, span * 16)
+                p.setPen(QPen(QColor(120, 124, 134, 210), 1.3, Qt.SolidLine, Qt.RoundCap)); p.drawArc(box, a0 * 16, span * 16)
+                p.setPen(QPen(acc, 1.9, Qt.SolidLine, Qt.RoundCap)); p.drawArc(box, a0 * 16, int(span * 16 * v) or (1 if span > 0 else -1))
+                text(QRectF(50 + side * 40.2 - 7, 17.6, 14, 6), f"{round(v * 100)}%", 4.7, QColor("#ffffff"), True)
+
+        p.translate(0, 14)                                     # from here on: body units
         body = self._body(s)
-        g = QLinearGradient(0, 18, 0, 78); g.setColorAt(0, top); g.setColorAt(1, bot)
-        p.setPen(QPen(edge, .7)); p.setBrush(g); p.drawPath(body)
-        if s == "ps5":                                        # the black middle of the two-tone shell
-            mid = QPainterPath(); mid.moveTo(35, 41); mid.lineTo(65, 41); mid.cubicTo(QPointF(74, 45), QPointF(76, 54), QPointF(71, 61.5))
-            mid.lineTo(29, 61.5); mid.cubicTo(QPointF(24, 54), QPointF(26, 45), QPointF(35, 41)); mid.closeSubpath()
-            p.setPen(Qt.NoPen); p.setBrush(QColor("#17181c")); p.drawPath(body.intersected(mid))
-        if s == "elite":                                      # rubber grips
-            p.save(); p.setClipPath(body); p.setPen(Qt.NoPen); p.setBrush(QColor(0, 0, 0, 120))
-            for side in (-1, 1):
-                for a in range(9):
-                    for b in range(6):
-                        p.drawEllipse(QPointF(50 + side * (33 + b * 2.6), 48 + a * 3.4 + (b % 2) * 1.7), .75, .75)
+        # ---- bumpers follow the curve of the shell
+        for tok, x in (("LB", 7), ("RB", 63)):
+            part, cut = body.translated(0, -5), QPainterPath()
+            cut.addRect(QRectF(x, 5, 30, 26))
+            p.setPen(Qt.NoPen); p.setBrush(lit(trim, tok)); p.drawPath(part.intersected(cut))
+            text(QRectF(x + (4.6 if x < 50 else 1.4), 14.1, 24, 5), self._name("p:" + tok), 2.9, self.on if heat(tok) > .5 else QColor("#ffffff") if theme._lum(trim.name()) < .5 else QColor("#33363d"))
+        # ---- shell
+        p.setPen(Qt.NoPen); p.setBrush(shell); p.drawPath(body)
+        p.save()
+        p.setClipPath(body)
+        g = QLinearGradient(0, 18, 0, 80); g.setColorAt(0, QColor(255, 255, 255, 40 if light else 20)); g.setColorAt(.45, QColor(0, 0, 0, 0)); g.setColorAt(1, QColor(0, 0, 0, 30 if light else 70))
+        p.setBrush(g); p.drawRect(QRectF(0, 0, 100, 90))
+        for side in (-1, 1):                                   # grips
+            p.save(); p.translate(50, 0); p.scale(side, 1)
+            grip = QPainterPath(); grip.moveTo(38, 24); grip.cubicTo(QPointF(35.5, 42), QPointF(36, 54), QPointF(28.5, 90)); grip.lineTo(60, 90); grip.lineTo(60, 24); grip.closeSubpath()
+            if s != "ps5":
+                p.setBrush(wing); p.drawPath(grip)
+            if s in ("pro", "elite"):                          # fine grip pattern
+                p.setClipPath(grip, Qt.IntersectClip); p.setBrush(QColor(0, 0, 0, 30 if light else 80))
+                for a in range(16):
+                    for b in range(7):
+                        p.drawEllipse(QPointF(31 + b * 2.6, 34 + a * 2.9 + (b % 2) * 1.45), .6, .6)
             p.restore()
-        # middle
+        if s == "ps5":                                         # two-tone middle
+            mid = QPainterPath(); mid.moveTo(35, 41); mid.lineTo(65, 41); mid.cubicTo(QPointF(74, 45), QPointF(76, 54), QPointF(71, 64)); mid.lineTo(29, 64); mid.cubicTo(QPointF(24, 54), QPointF(26, 45), QPointF(35, 41)); mid.closeSubpath()
+            p.setBrush(wing); p.drawPath(mid)
+        p.restore()
+        p.setPen(line); p.setBrush(Qt.NoBrush); p.drawPath(body)
+
+        # ---- middle
         if s in ("ps4", "ps5"):
             tp = QPainterPath()
             if s == "ps4":
-                tp.addRoundedRect(QRectF(35, 20.5, 30, 17), 2, 2)
-                p.setPen(Qt.NoPen); p.setBrush(QColor("#3d7bff")); p.drawRoundedRect(QRectF(37, 18.4, 26, 1.7), .8, .8)
+                tp.addRoundedRect(QRectF(35, 21, 30, 16.5), 2.2, 2.2)
             else:
-                tp.addPolygon(QPolygonF([QPointF(33, 20.5), QPointF(67, 20.5), QPointF(63.5, 39), QPointF(36.5, 39)])); tp.closeSubpath()
-                p.setPen(QPen(QColor("#4f8dff"), .9, Qt.SolidLine, Qt.RoundCap))
-                p.drawLine(QPointF(32, 21.5), QPointF(35.4, 39)); p.drawLine(QPointF(68, 21.5), QPointF(64.6, 39))
-            p.setPen(pen); p.setBrush(lit(QColor("#24262b") if s == "ps4" else QColor("#eef1f6"), "TOUCH")); p.drawPath(tp)
-        small = ((("BACK", 31.2, 24), ("START", 68.8, 24)) if s == "ps4" else (("BACK", 29.6, 23.2), ("START", 70.4, 23.2)) if s == "ps5"
-                 else (("BACK", 43.3, 41), ("START", 56.7, 41)) if s == "ps3" else (("BACK", 42.8, 35), ("START", 57.2, 35)))
+                tp.addPolygon(QPolygonF([QPointF(33.5, 21.5), QPointF(66.5, 21.5), QPointF(63.5, 38.5), QPointF(36.5, 38.5)])); tp.closeSubpath()
+            p.setPen(line); p.setBrush(lit(key, "TOUCH")); p.drawPath(tp)
+        small = ((("BACK", 31.2, 25), ("START", 68.8, 25)) if s == "ps4" else (("BACK", 30, 25), ("START", 70, 25)) if s == "ps5"
+                 else (("BACK", 43.3, 41), ("START", 56.7, 41)) if s == "ps3" else (("BACK", 40.6, 33.5), ("START", 59.4, 33.5)))
         for tok, x, y in small:
-            p.setPen(pen); p.setBrush(lit(part if s != "ps5" else QColor("#c6ccd6"), tok))
-            if s in ("ps4", "ps5"):
-                p.drawRoundedRect(QRectF(x - 1.1, y - 2.3, 2.2, 4.6), 1.1, 1.1)
-            elif s in ("ps3", "x360"):
-                p.drawRoundedRect(QRectF(x - 2.6, y - 1.3, 5.2, 2.6), 1.3, 1.3)
-            else:
-                p.drawEllipse(QPointF(x, y), 2.2, 2.2)
-        gx, gy, gr = (50, 50, 2.6) if ps else (50, 26.5, 4.4)
-        if s == "x360":                                       # ring of light
-            p.setPen(QPen(QColor("#6fdc4b"), .9)); p.setBrush(lit(QColor("#dfe2e8"), "GUIDE")); p.drawEllipse(QPointF(gx, gy), gr, gr)
-        else:
-            p.setPen(pen); p.setBrush(lit(QColor("#e9ebef") if s in ("xone", "elite") else part if s != "ps5" else QColor("#2a2c32"), "GUIDE"))
-            p.drawEllipse(QPointF(gx, gy), gr, gr)
-        # cclips' own scissors on the centre button
-        u = gr / 4.4
-        p.setPen(QPen(QColor("#2b2d33") if s in ("x360", "xone", "elite") and heat("GUIDE") < .5 else QColor("#f2f3f6"), .75 * u, Qt.SolidLine, Qt.RoundCap)); p.setBrush(Qt.NoBrush)
+            p.setPen(line); p.setBrush(lit(key, tok))
+            p.drawRoundedRect(QRectF(x - 1.2, y - 2.3, 2.4, 4.6) if s in ("ps4", "ps5") else QRectF(x - 2.7, y - 1.4, 5.4, 2.8), 1.2, 1.2)
+        gx, gy, gr = (50, 51, 2.8) if ps else (50, 27, 4.3)
+        p.setPen(QPen(acc, .9)); p.setBrush(lit(key, "GUIDE")); p.drawEllipse(QPointF(gx, gy), gr, gr)
+        u = gr / 4.4                                           # cclips' own scissors on the centre button
+        p.setPen(QPen(self.on if heat("GUIDE") > .5 else ink, .75 * u, Qt.SolidLine, Qt.RoundCap)); p.setBrush(Qt.NoBrush)
         for k in (-1, 1):
             p.drawEllipse(QPointF(gx - 1.9 * u, gy + k * 1.25 * u), .85 * u, .85 * u)
             p.drawLine(QPointF(gx - 1.15 * u, gy + k * .8 * u), QPointF(gx + 2.5 * u, gy - k * 1.35 * u))
-        # d-pad
-        dx, dy = (20.5, 36) if ps else (36.5, 51)
-        if s in ("x360", "elite"):
-            gg = QRadialGradient(dx - 2, dy - 2, 11)
-            gg.setColorAt(0, QColor("#f2f3f6") if s == "elite" else QColor("#e4e6eb")); gg.setColorAt(1, QColor("#8f939c") if s == "elite" else QColor("#b4b8c1"))
-            p.setPen(pen); p.setBrush(gg); p.drawEllipse(QPointF(dx, dy), 8.4, 8.4)
-        for tok, ax, ay in (("UP", 0, -1), ("DOWN", 0, 1), ("LEFT", -1, 0), ("RIGHT", 1, 0)):
-            col = lit(part if s != "ps5" else QColor("#e3e7ee"), tok)
-            p.setPen(pen)
-            p.setBrush(col)
-            if ps:                                            # four separate keys
-                poly = QPolygonF([QPointF(*q) for q in ((-2.3, -7.6), (2.3, -7.6), (2.3, -3.6), (0, -1.3), (-2.3, -3.6))])
-                p.save(); p.translate(dx, dy); p.rotate({"UP": 0, "RIGHT": 90, "DOWN": 180, "LEFT": 270}[tok]); p.drawPolygon(poly); p.restore()
-            else:
-                p.drawRoundedRect(QRectF(dx + ax * 4.3 - 2.3, dy + ay * 4.3 - 2.3, 4.6, 4.6), .9, .9)
+
+        # ---- d-pad
+        dx, dy = (20.5, 36) if ps else (36.5, 51.5)
+        p.setPen(Qt.NoPen)
         if not ps:
-            p.setPen(Qt.NoPen); p.setBrush(part); p.drawRect(QRectF(dx - 2.1, dy - 2.1, 4.2, 4.2))
-        # sticks
-        for tok, cx, cy, x, y in ((("LS", 36, 51, pad["lx"], pad["ly"]), ("RS", 64, 51, pad["rx"], pad["ry"])) if ps
-                                  else (("LS", 24, 35, pad["lx"], pad["ly"]), ("RS", 63, 51, pad["rx"], pad["ry"]))):
-            p.setPen(pen); p.setBrush(QColor(8, 9, 11, 235)); p.drawEllipse(QPointF(cx, cy), 8, 8)
-            q = QPointF(cx + x * 3.1, cy - y * 3.1)
-            gg = QRadialGradient(q, 5.4); c = lit(stick, tok)
-            gg.setColorAt(0, c.darker(125)); gg.setColorAt(.7, c); gg.setColorAt(1, c.lighter(135))
-            p.setPen(QPen(QColor(0, 0, 0, 150), .5)); p.setBrush(gg); p.drawEllipse(q, 5.3, 5.3)
-            far = min(math.hypot(x, y), 1.0)
-            if far > .12:                                     # the ring lights up towards the push
-                ang = math.degrees(math.atan2(y, x))
-                p.setPen(QPen(self.acc, 1.2, Qt.SolidLine, Qt.RoundCap)); p.setBrush(Qt.NoBrush)
-                span = 30 + 45 * far
-                p.drawArc(QRectF(cx - 8.6, cy - 8.6, 17.2, 17.2), int((ang - span / 2) * 16), int(span * 16))
-        # face buttons
-        fx, fy, d = (79.5, 36, 6.3) if ps else (76, 35, 6.2)
+            cross = QPainterPath(); cross.addRoundedRect(QRectF(dx - 2.5, dy - 7.4, 5, 14.8), 1.1, 1.1)
+            bar = QPainterPath(); bar.addRoundedRect(QRectF(dx - 7.4, dy - 2.5, 14.8, 5), 1.1, 1.1)
+            cross = cross.united(bar)
+            p.setBrush(QColor(0, 0, 0, 40)); p.drawPath(cross.translated(0, .8))
+            p.setBrush(trim); p.drawPath(cross)
+        for tok, turn in (("UP", 0), ("RIGHT", 90), ("DOWN", 180), ("LEFT", 270)):
+            p.save(); p.translate(dx, dy); p.rotate(turn)
+            arm = QPainterPath()
+            if ps:                                             # four separate keys
+                arm.addPolygon(QPolygonF([QPointF(*q) for q in ((-2.5, -7.8), (2.5, -7.8), (2.5, -3.8), (0, -1.4), (-2.5, -3.8))])); arm.closeSubpath()
+                p.setBrush(lit(trim, tok)); p.drawPath(arm)
+            elif heat(tok) > 0:
+                arm.addRoundedRect(QRectF(-2.5, -7.4, 5, 5.6), 1.1, 1.1)
+                p.setBrush(lit(trim, tok)); p.drawPath(arm)
+            p.restore()
+
+        # ---- sticks: a ring, and a disc that follows your thumb
+        for tok, cx, cy, x, y in ((("LS", 36, 51.5, pad["lx"], pad["ly"]), ("RS", 64, 51.5, pad["rx"], pad["ry"])) if ps
+                                  else (("LS", 23.5, 35, pad["lx"], pad["ly"]), ("RS", 63, 51.5, pad["rx"], pad["ry"]))):
+            c, far = QPointF(cx, cy), min(math.hypot(x, y), 1.0)
+            p.setPen(Qt.NoPen); p.setBrush(well); p.drawEllipse(c, 7.6, 7.6)
+            inner = QPainterPath(); inner.addEllipse(c, 7.6, 7.6)
+            p.save(); p.setClipPath(inner)
+            k = max(min((far - .06) * 3, 1.0), heat(tok), 0.0)
+            q = QPointF(cx + x * 3.6, cy - y * 3.6)
+            p.setBrush(QColor(0, 0, 0, 34)); p.drawEllipse(q + QPointF(0, .7), 5.5, 5.5)
+            p.setBrush(mix(well.darker(108) if light else well.lighter(128), acc, k)); p.drawEllipse(q, 5.3, 5.3)
+            p.setPen(QPen(QColor(0, 0, 0, 46), .4)); p.setBrush(Qt.NoBrush); p.drawEllipse(q, 3.6, 3.6)
+            p.restore()
+            p.setPen(QPen(acc.lighter(125) if heat(tok) > .5 else acc, 1.7 if heat(tok) > .5 else 1.1)); p.setBrush(Qt.NoBrush); p.drawEllipse(c, 7.9, 7.9)
+
+        # ---- face buttons
+        fx, fy, d = (79.5, 36, 6.3) if ps else (76.5, 35, 6.3)
         for tok, ax, ay in (("Y", 0, -1), ("A", 0, 1), ("X", -1, 0), ("B", 1, 0)):
-            h, ctr = heat(tok), QPointF(fx + ax * d, fy + ay * d)
-            own = QColor((PS_COL if ps else FACE)[tok])
-            base = own.darker(112) if s == "x360" else part if s != "ps5" else QColor("#eef1f6")
-            p.setPen(QPen(own if h > .5 else edge, .6)); p.setBrush(lit(base, tok)); p.drawEllipse(ctr, 3.7, 3.7)
-            col = self.on if h > .5 else QColor("#ffffff") if s == "x360" else QColor("#8b919d") if s == "ps5" else own
+            h, c = heat(tok), QPointF(fx + ax * d, fy + ay * d)
+            p.setPen(Qt.NoPen); p.setBrush(QColor(0, 0, 0, 36)); p.drawEllipse(c + QPointF(0, .5), 3.9, 3.9)
+            p.setBrush(lit(key, tok)); p.drawEllipse(c, 3.8, 3.8)
+            col = self.on if h > .5 else ink if light else QColor((PS_COL if ps else FACE)[tok])
             if ps:
-                self._symbol(p, tok, ctr, col)
+                self._symbol(p, tok, c, col)
             else:
-                text(QRectF(ctr.x() - 3, ctr.y() - 3, 6, 6), tok, 4.6, col)
+                text(QRectF(c.x() - 3, c.y() - 3, 6, 6), tok, 4.6, col)
         if not pad["on"]:
             p.setOpacity(1)
-            text(QRectF(20, 66, 60, 8), "No controller", 4.2, QColor(255, 255, 255, 220))
+            text(QRectF(20, 65, 60, 8), "No controller", 4.4, QColor("#ffffff"), True)
         p.restore()
 
     @staticmethod

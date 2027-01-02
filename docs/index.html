@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <title>cclips</title>
-<meta name="claude:search" content="Website for cclips, a free game clipping app for Windows. Visitors play a small runner game and press F9 to clip it, try the input overlay, cut a timeline, and squeeze a clip to a target size. Red, black and white poster style with a rabbit mascot and a page that gets cut in half on scroll. Product landing page, app homepage.">
+<meta name="claude:search" content="Website for cclips, a free game clipping app for Windows. Visitors play a small runner game and press F9 to clip it, try the input overlay with seven controller designs, build their own key layout, cut a timeline, and squeeze a clip to a target size. Red, black and white poster style with a rabbit mascot and a page that gets cut in half on scroll. Product landing page, app homepage.">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="description" content="cclips is a free game clipping app for Windows. Press one key and the last seconds of your game are saved.">
 <link rel="icon" href="cclips.webp">
@@ -112,24 +112,25 @@ nav .btn{min-height:42px;background:#fff;color:var(--ink);font-weight:800}
 #overlay{background:#fff;color:var(--ink);padding:clamp(80px,10vw,150px) 0 clamp(60px,8vw,120px);margin-top:-20px}
 #overlay .top{display:grid;grid-template-columns:1.25fr 1fr;gap:28px 60px;align-items:end;margin-bottom:34px}
 #overlay p{font-size:18px}
-.desk{background:var(--ink);border-radius:30px;padding:clamp(18px,3.5vw,52px);display:grid;grid-template-columns:1.1fr 1fr;gap:clamp(22px,4vw,64px);align-items:center;color:#fff}
+.desk{background:#4d505c;border-radius:30px;padding:clamp(18px,3.5vw,52px);display:grid;grid-template-columns:1.1fr 1fr;gap:clamp(22px,4vw,64px);align-items:center;color:#fff}
 .desk svg{width:100%;height:auto;display:block;touch-action:none}
 .k rect{fill:#222228;stroke:#3a3a44;stroke-width:2;transition:fill .08s}.k text{fill:#fff;font:800 17px Onest,sans-serif;text-anchor:middle}
 .k{transition:transform .08s;cursor:pointer}.k.hit rect{fill:var(--red);stroke:var(--red)}.k.hit{transform:translateY(3px)}
-.skins{display:flex;flex-wrap:wrap;gap:8px;margin-top:22px}.skins button{min-height:44px;padding:0 16px;background:#eeeef2;color:var(--ink);font-size:15px}
-.hint{color:var(--soft);font-size:15px!important;grid-column:1/-1;max-width:none}
-#pad .p{transition:fill .08s}#pad text{font:800 13px Onest,sans-serif;text-anchor:middle;fill:#fff}#pad .hot{cursor:pointer}
+.skins{display:flex;flex-wrap:wrap;gap:8px;margin-top:14px}#pad{max-width:430px;margin:auto}.skins button{min-height:44px;padding:0 16px;background:#eeeef2;color:var(--ink);font-size:15px}
+.mine{margin-top:22px}.mine input{width:100%;height:52px;border-radius:12px;border:0;padding:0 16px;font:800 17px Onest,sans-serif;background:#fff;color:#0b0b0d;text-transform:uppercase}.mine p{font-size:15px!important;margin-top:14px;color:#dcdde4}
+.hint{color:#fff;font-size:15px!important;grid-column:1/-1;max-width:none}
+#pad .p{transition:fill .08s}#pad text{font-family:Onest,sans-serif;font-weight:800;text-anchor:middle}#pad .hot{cursor:pointer}
 @media(max-width:820px){#overlay .top,.desk{grid-template-columns:minmax(0,1fr)}}
 </style>
 <div class="tape" aria-hidden="true"><div id="tape"></div></div>
 <section id="overlay"><div class="wrap">
-  <div class="top"><h2>Show every button you pressed</h2><p>Keys, mouse and controller are drawn into the clip. Nothing covers your game while you play, and every trigger shows how far it is pressed, in percent.</p></div>
+  <div class="top"><h2>Show every button you pressed</h2><p>Keys, mouse and controller are drawn into the clip. Nothing covers your game while you play, and a gauge beside each trigger shows exactly how far it is pressed.</p></div>
   <div class="desk">
-    <svg id="kb" viewBox="0 0 520 330" role="img" aria-label="Keyboard and mouse overlay"></svg>
-    <svg id="pad" viewBox="0 0 520 380" role="img" aria-label="Controller overlay"></svg>
-    <p class="hint">It is live: press W A S D, move your mouse, or hold the triggers on the controller.</p>
+    <div><svg id="kb" viewBox="0 0 520 330" role="img" aria-label="Keyboard and mouse overlay"></svg>
+      <div class="mine"><input id="mykeys" value="Q W E R | SHIFT A S D F | CTRL SPACE" maxlength="70" aria-label="Keys to show" autocomplete="off" spellcheck="false"><div class="skins" id="lays" role="group" aria-label="Example key layouts"></div><p>Type your own keys with a space between them, and | for a new row. In the app you save them with a name.</p></div></div>
+    <div><svg id="pad" viewBox="0 1 100 97" role="img" aria-label="Controller overlay"></svg><div class="skins" id="skins" role="group" aria-label="Controller design"></div></div>
+    <p class="hint">It is live: press the keys, move your mouse, or hold the triggers on the controller.</p>
   </div>
-  <div class="skins" id="skins" role="group" aria-label="Controller design"></div>
 </div></section>
 
 <style>
@@ -160,6 +161,24 @@ nav .btn{min-height:42px;background:#fff;color:var(--ink);font-weight:800}
     <div><h3>Fast keys</h3><p><kbd>S</kbd> splits, <kbd>Backspace</kbd> deletes, <kbd>J</kbd> <kbd>K</kbd> <kbd>L</kbd> plays back, stops and plays on.</p></div>
   </div>
 </section>
+
+<style>
+#light{background:#fff;color:var(--ink);padding:clamp(70px,9vw,140px) 0}
+#light .g{display:grid;grid-template-columns:1fr 1.2fr;gap:30px clamp(30px,6vw,90px);align-items:center}
+#light p{font-size:18px;margin-top:20px}
+.way{display:grid;gap:14px}.way div{border-radius:18px;padding:20px 24px;background:var(--ink);color:#fff;position:relative;overflow:hidden}
+.way b{display:block;margin-bottom:8px;font:400 clamp(19px,2vw,26px)/1.2 "Dela Gothic One",sans-serif}.way span{color:#d6d6de;font-size:16px}
+.way .card{background:var(--red);color:#0b0b0d;padding-block:30px}.way .card span{color:#0b0b0d;font-weight:600}
+.way .card i{position:absolute;top:0;height:7px;width:90px;border-radius:9px;background:#fff;animation:go 2.1s linear infinite}.way .card i:nth-of-type(2){animation-delay:-.7s}.way .card i:nth-of-type(3){animation-delay:-1.4s}
+@keyframes go{from{left:-90px}to{left:100%}}
+@media(max-width:820px){#light .g{grid-template-columns:minmax(0,1fr)}}
+</style>
+<section id="light"><div class="wrap g">
+  <div><h2>Your game comes first</h2><p>cclips runs quietly behind your game. The recorder never gets priority over it, and a live meter in Settings shows how much of your processor it uses.</p></div>
+  <div class="way"><div class="card"><i></i><i></i><i></i><b>Your graphics card does the recording</b><span>On NVIDIA and AMD cards that support it, the picture never leaves the card.</span></div>
+  <div><b>Busy PC? The clip still ends on your key press</b><span>cclips waits until the recording has really reached that moment.</span></div>
+  <div><b>Alt-tab without losing the clip</b><span>If the capture has to restart, the footage from before is kept for a while.</span></div></div>
+</div></section>
 
 <style>
 #compressor{background:var(--red);color:#0b0b0d;padding:clamp(70px,9vw,130px) 0;overflow:hidden}
@@ -296,38 +315,58 @@ addEventListener('keydown',e=>{if(e.target.matches('input'))return;if(e.code==='
 for(let i=0;i<300;i++)step();
 
 /* ---- overlay */
-const KEYS=[['Q','KeyQ',70,10],['W','KeyW',138,10],['E','KeyE',206,10],['R','KeyR',274,10],['Shift','ShiftLeft',0,78,62],['A','KeyA',70,78],['S','KeyS',138,78],['D','KeyD',206,78],['F','KeyF',274,78],['Ctrl','ControlLeft',0,146,62],['Space','Space',70,146,266]];
-$('kb').innerHTML='<g transform="translate(4,34)">'+KEYS.map(([t,c,x,y,w=62])=>`<g class="k" data-c="${c}"><rect x="${x}" y="${y}" width="${w}" height="60" rx="12"/><text x="${x+w/2}" y="${y+36}">${t}</text></g>`).join('')+`</g><g transform="translate(372,30)"><rect width="136" height="214" rx="66" fill="#222228" stroke="#3a3a44" stroke-width="2"/><g class="k" data-c="M0"><path d="M66 2A64 64 0 0 0 2 66V92H66Z" fill="#2c2c33"/></g><g class="k" data-c="M2"><path d="M70 2A64 64 0 0 1 134 66V92H70Z" fill="#2c2c33"/></g><rect x="60" y="34" width="16" height="36" rx="8" fill="#0b0b0d"/><circle cx="68" cy="148" r="34" fill="#0b0b0d"/><circle id="mv" cx="68" cy="148" r="10" fill="#ff2f45"/></g>`;
-const held=new Set(),ks=new Map([...document.querySelectorAll('.k')].map(k=>[k.dataset.c,k])),real={t:-9999};
+const CODE={SHIFT:'ShiftLeft',CTRL:'ControlLeft',ALT:'AltLeft',SPACE:'Space',TAB:'Tab',CAPS:'CapsLock',ENTER:'Enter',ESC:'Escape',UP:'ArrowUp',DOWN:'ArrowDown',LEFT:'ArrowLeft',RIGHT:'ArrowRight',';':'Semicolon',',':'Comma','.':'Period'},SIGN={UP:'\u2191',DOWN:'\u2193',LEFT:'\u2190',RIGHT:'\u2192'};
+const codeOf=k=>CODE[k]||(/^[A-Z]$/.test(k)?'Key'+k:/^\d$/.test(k)?'Digit'+k:/^F\d\d?$/.test(k)?k:'');
+let KEYS=[],ks=new Map();
+function keyboard(text){
+  const rows=[[]];for(const w of text.toUpperCase().replace(/\|/g,' | ').split(/[\s,]+/))if(w==='|')rows.push([]);else if(codeOf(w))rows.at(-1).push(w);else for(const c of w)codeOf(c)&&rows.at(-1).push(c);
+  KEYS=[];let W=0,y=0,n=0;for(const row of rows.filter(r=>r.length).slice(0,6)){let x=0;for(const k of row){if(++n>40)break;const w=k==='SPACE'?266:k.length>2&&!SIGN[k]?84:62;KEYS.push([SIGN[k]||k,codeOf(k),x,y,w]);x+=w+6}W=Math.max(W,x-6);y+=68}
+  const f=Math.min(352/Math.max(W,1),262/Math.max(y,1),1.1);
+  $('kb').innerHTML=`<g transform="translate(4,${(330-y*f)/2}) scale(${f})">`+KEYS.map(([t,c,x,y,w])=>`<g class="k" data-c="${c}"><rect x="${x}" y="${y}" width="${w}" height="60" rx="12"/><text x="${x+w/2}" y="${y+36}">${esc(t)}</text></g>`).join('')+`</g><g transform="translate(376,58)"><rect width="136" height="214" rx="66" fill="#222228" stroke="#3a3a44" stroke-width="2"/><g class="k" data-c="M0"><path d="M66 2A64 64 0 0 0 2 66V92H66Z" fill="#2c2c33"/></g><g class="k" data-c="M2"><path d="M70 2A64 64 0 0 1 134 66V92H70Z" fill="#2c2c33"/></g><rect x="60" y="34" width="16" height="36" rx="8" fill="#0b0b0d"/><circle cx="68" cy="148" r="34" fill="#0b0b0d"/><circle id="mv" cx="68" cy="148" r="10" fill="#ff2f45"/></g>`;
+  ks=new Map([...$('kb').querySelectorAll('.k')].map(k=>[k.dataset.c,k]));held.clear()}
+const held=new Set(),real={t:-9999};
+const LAY=[['WASD','Q W E R | SHIFT A S D F | CTRL SPACE'],['Fighting game','A S D U I O | SPACE J K L'],['Arrow keys','UP | LEFT DOWN RIGHT'],['Numbers','1 2 3 4 5 | Q W E R T | A S D F G']];
+keyboard($('mykeys').value);$('mykeys').oninput=()=>keyboard($('mykeys').value);
+$('lays').innerHTML=LAY.map((l,i)=>`<button data-i="${i}">${l[0]}</button>`).join('');$('lays').onclick=e=>{const b=e.target.closest('button');if(b){$('mykeys').value=LAY[b.dataset.i][1];keyboard($('mykeys').value)}};
 const setK=(c,on)=>{const k=ks.get(c);if(!k)return;on?held.add(c):held.delete(c);k.classList.toggle('hit',on);const p=k.querySelector('path');if(p)p.style.fill=on?'#ff2f45':''};
 addEventListener('keydown',e=>{if(!e.target.matches('input')&&ks.has(e.code)){real.t=performance.now();setK(e.code,true)}});addEventListener('keyup',e=>setK(e.code,false));
 addEventListener('pointerdown',e=>setK('M'+e.button,true));addEventListener('pointerup',()=>['M0','M2'].forEach(c=>setK(c,false)));addEventListener('blur',()=>[...held].forEach(c=>setK(c,false)));
 $('kb').addEventListener('pointerdown',e=>{const k=e.target.closest('.k');if(k&&!k.dataset.c.startsWith('M')){real.t=performance.now();setK(k.dataset.c,true);setTimeout(()=>setK(k.dataset.c,false),260)}});
 let mx=0,my=0;addEventListener('pointermove',e=>{mx=clamp(mx+e.movementX*.7,-22,22);my=clamp(my+e.movementY*.7,-22,22)});
-const SK=[['Xbox 360','#e9e9ee','#26262c',0],['Xbox One','#26262c','#e9e9ee',0],['Xbox Elite','#3c3d44','#c9c9d2',0],['PS3','#1d1d22','#b9b9c4',1],['PS4','#1b1f2b','#a9b2cc',1],['PS5','#f4f4f8','#1b1b20',1]];
-let skin=5;const tr=[0,0],hold=[0,0];
+const SK=[['cclips white','#f1f1f3','#33363e','#cfd1d6','#6d717b','#d3d5da','#e2e3e7',0],['Xbox 360','#e9eaed','#a7abb4','#d2d4d9','#5f636d','#c3c6cd','#dcdee2',0],['Xbox One','#24262c','#3d4049','#33363e','#e8e9ec','#15161a','#1c1e23',0],['Xbox Elite','#2b2d33','#aeb2bb','#3b3e46','#e8e9ec','#17181c','#1a1b1f',0],['PS3','#1d1e22','#3a3c44','#31333a','#dcdee3','#101114','#17181b',1],['PS4','#2c2e35','#494c56','#3a3d45','#e8e9ec','#17181c','#24262c',1],['PS5','#f3f4f6','#c3c7cf','#d9dce1','#6b707b','#3a3d45','#e6e8ec',1]];
+const XB='M25 20C32 17 38 18 42 20L58 20C62 18 68 17 75 20C86 24 92 42 96.5 60C100 76 91 83 83 74C77 67 73 62 66 62L34 62C27 62 23 67 17 74C9 83 0 76 3.5 60C8 42 14 24 25 20Z',PB='M20 20C25 18 31 18 34 19.5L66 19.5C69 18 75 18 80 20C89 24 94 44 97 63C99 80 89 85 83 74C79 66 76 61 69 61L31 61C24 61 21 66 17 74C11 85 1 80 3 63C6 44 11 24 20 20Z';
+let skin=0;const tr=[0,0],hold=[0,0],mixc=(a,b,k)=>'#'+[1,3,5].map(i=>Math.round(parseInt(a.substr(i,2),16)*(1-k)+parseInt(b.substr(i,2),16)*k).toString(16).padStart(2,'0')).join('');
 function pad(){
-  const[n,b,a,ps]=SK[skin],L=ps?[196,232]:[150,166],R=ps?[324,232]:[316,232],D=ps?[134,158]:[204,232];
-  const face=[[0,-30,ps?'t':'Y'],[30,0,ps?'o':'B'],[0,30,ps?'x':'A'],[-30,0,ps?'s':'X']],sh={t:'M0-8 8 6H-8Z',o:'M-7 0a7 7 0 1 0 14 0a7 7 0 1 0-14 0',x:'M-6-6 6 6M6-6-6 6',s:'M-6.500-6.500h13v13h-13Z'};
-  $('pad').innerHTML=[0,1].map(i=>{const x=i?338:94;return`<g class="hot" data-t="${i}"><clipPath id="tc${i}"><path d="M${x} 74V44Q${x} 14 ${x+44} 14T${x+88} 44V74Z"/></clipPath><path d="M${x} 74V44Q${x} 14 ${x+44} 14T${x+88} 44V74Z" fill="#2c2c33" stroke="#55555f" stroke-width="2"/><rect id="tf${i}" x="${x}" y="74" width="88" height="0" fill="#ff2f45" clip-path="url(#tc${i})"/><text id="tt${i}" x="${x+44}" y="52" style="font-size:17px">0%</text></g><rect class="p" id="b${i}" x="${x-6}" y="80" width="100" height="18" rx="9" fill="${a}"/>`}).join('')+
-  `<path d="M128 104H392C446 104 470 150 486 236C500 312 494 352 462 358C424 364 404 306 372 290H148C116 306 96 364 58 358C26 352 20 312 34 236C50 150 74 104 128 104Z" fill="${b}"/>`+(ps?`<rect x="206" y="118" width="108" height="62" rx="10" fill="${a}" opacity=".35"/>`:`<circle cx="260" cy="138" r="15" fill="${a}" opacity=".35"/>`)+
-  `<path d="M${D[0]-9} ${D[1]-30}h18v21h21v18h-21v21h-18v-21h-21v-18h21Z" fill="${a}"/>`+[L,R].map((s,i)=>`<circle cx="${s[0]}" cy="${s[1]}" r="33" fill="#0b0b0d" stroke="#55555f" stroke-width="2"/><circle id="s${i}" cx="${s[0]}" cy="${s[1]}" r="21" fill="#ff2f45"/>`).join('')+
-  face.map(([x,y,t],i)=>`<g transform="translate(${386+x} ${166+y})"><circle class="p" id="f${i}" r="15" fill="#0b0b0d" stroke="#55555f" stroke-width="2"/>${ps?`<path d="${sh[t]}" fill="none" stroke="#fff" stroke-width="2.500"/>`:`<text y="5">${t}</text>`}</g>`).join('')+`<text x="260" y="346" style="font-size:16px">${n}</text>`;
-  pad.L=L;pad.R=R;$('skins').innerHTML=SK.map((s,i)=>`<button data-i="${i}" class="${i===skin?'on':''}" aria-pressed="${i===skin}">${s[0]}</button>`).join('');
+  const[n,sh,trim,key,ink,well,wing,ps]=SK[skin],body=ps?PB:XB,light=parseInt(sh.slice(1,3),16)>128,L=ps?[36,51.5]:[23.5,35],R=ps?[64,51.5]:[63,51.5],D=ps?[20.5,36]:[36.5,51.5],F=ps?[79.5,36]:[76.5,35];
+  pad.rest=light?'#a2a5ac':'#5b5e67';pad.trim=trim;pad.key=key;pad.ink=ink;pad.knob=mixc(well,light?'#000000':'#ffffff',light?.08:.12);
+  const face=[[0,-6.3,ps?'t':'Y'],[6.3,0,ps?'o':'B'],[0,6.3,ps?'x':'A'],[-6.3,0,ps?'s':'X']],sym={t:'M0-2 2 1.500H-2Z',o:'M-1.800 0a1.800 1.800 0 1 0 3.600 0a1.800 1.800 0 1 0-3.600 0',x:'M-1.500-1.500 1.500 1.500M1.500-1.500-1.500 1.500',s:'M-1.600-1.600h3.200v3.200h-3.200Z'};
+  const fin=ps?'M-8.4 21.500C-8.400 13-6.500 5.500-.5 5.200C5.800 5 8.300 12 8.800 23.500Z':'M-8 21.500C-6.600 13-5 4.200-.6 3.400C4.800 2.600 7.800 9 8.600 23.500Z';
+  const A=i=>i?'M95.780 31.320A19 19 0 0 0 79.660 3.410':'M4.220 31.320A19 19 0 0 1 20.340 3.410';
+  $('pad').innerHTML=`<defs><clipPath id="cb"><path d="${body}"/></clipPath><clipPath id="bl"><rect x="7" y="5" width="30" height="26"/></clipPath><clipPath id="br"><rect x="63" y="5" width="30" height="26"/></clipPath>${[L,R].map((c,i)=>`<clipPath id="w${i}"><circle cx="${c[0]}" cy="${c[1]}" r="7.600"/></clipPath>`).join('')}<linearGradient id="sg" x2="0" y2="1"><stop stop-color="#fff" stop-opacity="${light?.15:.08}"/><stop offset=".45" stop-color="#000" stop-opacity="0"/><stop offset="1" stop-color="#000" stop-opacity="${light?.12:.28}"/></linearGradient></defs>`+
+  [0,1].map(i=>`<g class="hot" data-t="${i}"><rect x="${i?62:0}" width="38" height="33" fill="transparent"/><g id="fin${i}"><g transform="translate(${i?74:26} 0) scale(${i?1:-1} 1)"><path id="tf${i}" d="${fin}"/></g><text x="${i?74:26}" y="19.800" style="font-size:3.500px" fill="#fff">${ps?(i?'R2':'L2'):(i?'RT':'LT')}</text></g><path d="${A(i)}" fill="none" stroke="#24262c" stroke-width="1.900" stroke-linecap="round"/><path id="ga${i}" d="${A(i)}" pathLength="100" fill="none" stroke="#ff2f45" stroke-width="1.900" stroke-linecap="round" stroke-dasharray="0 200"/><text id="tt${i}" x="${i?90:10}" y="22.300" style="font-size:4.600px" fill="#fff">0%</text></g>`).join('')+
+  `<g transform="translate(0 14)">`+['bl','br'].map((c,i)=>`<g clip-path="url(#${c})"><path class="p" id="b${i}" transform="translate(0 -5)" d="${body}" fill="${trim}"/></g>`).join('')+
+  `<path d="${body}" fill="${sh}"/><g clip-path="url(#cb)">${n==='PS5'?'<path d="M35 41H65C74 45 76 54 71 64H29C24 54 26 45 35 41Z" fill="#1d1e23"/>':`<path d="M12 24C14.500 42 14 54 21.500 90H-9V24ZM88 24C85.500 42 86 54 78.500 90H110V24Z" fill="${wing}"/>`}<rect width="100" height="90" fill="url(#sg)"/></g>`+
+  (ps&&n!=='PS3'?`<path d="${n==='PS4'?'M37 21H63Q65 21 65 23V35.500Q65 37.500 63 37.500H37Q35 37.500 35 35.500V23Q35 21 37 21Z':'M33.500 21.500H66.500L63.500 38.500H36.500Z'}" fill="${key}"/>`:'')+
+  (ps&&n!=='PS3'?[30,67.600].map(x=>`<rect x="${x}" y="22.700" width="2.400" height="4.600" rx="1.200" fill="${key}"/>`):[ps?40.600:37.900,ps?54:56.700].map(x=>`<rect x="${x}" y="${ps?39.600:32.100}" width="5.400" height="2.800" rx="1.300" fill="${key}"/>`)).join('')+
+  `<circle cx="50" cy="${ps?51:27}" r="${ps?2.800:4.300}" fill="${key}" stroke="#ff2f45" stroke-width=".9"/><g transform="translate(50 ${ps?51:27}) scale(${ps?.64:1})" fill="none" stroke="${ink}" stroke-width=".75" stroke-linecap="round"><circle cx="-1.900" cy="-1.250" r=".85"/><circle cx="-1.900" cy="1.250" r=".85"/><path d="M-1.150-.8 2.500 1.350M-1.150.8 2.500-1.350"/></g>`+
+  (ps?[0,90,180,270].map(a=>`<path d="M-2.500-7.800H2.500V-3.800L0-1.400-2.500-3.800Z" transform="translate(${D}) rotate(${a})" fill="${trim}"/>`).join(''):`<path d="M-2.500-7.400h5v4.900h4.900v5h-4.900v4.900h-5v-4.900h-4.900v-5h4.900Z" transform="translate(${D})" fill="${trim}" stroke="${trim}" stroke-width="1" stroke-linejoin="round"/>`)+
+  [L,R].map((c,i)=>`<circle cx="${c[0]}" cy="${c[1]}" r="7.600" fill="${well}"/><g clip-path="url(#w${i})"><circle id="s${i}" r="5.400" cx="${c[0]}" cy="${c[1]}"/></g><circle cx="${c[0]}" cy="${c[1]}" r="7.900" fill="none" stroke="#ff2f45" stroke-width="1.100"/>`).join('')+
+  face.map(([x,y,t],i)=>`<g transform="translate(${F[0]+x} ${F[1]+y})"><circle class="p" id="f${i}" r="3.800" fill="${key}"/>${ps?`<path id="l${i}" d="${sym[t]}" fill="none" stroke="${ink}" stroke-width=".8" stroke-linecap="round" stroke-linejoin="round"/>`:`<text id="l${i}" y="1.650" style="font-size:4.600px" fill="${ink}">${t}</text>`}</g>`).join('')+`</g>`;
+  pad.ps=ps;pad.L=L;pad.R=R;$('skins').innerHTML=SK.map((s,i)=>`<button data-i="${i}" class="${i===skin?'on':''}" aria-pressed="${i===skin}">${s[0]}</button>`).join('');
 }
 $('skins').onclick=e=>{const b=e.target.closest('button');if(b){skin=+b.dataset.i;pad();$('skins').children[skin].focus()}};pad();
 $('pad').addEventListener('pointerdown',e=>{const t=e.target.closest('.hot');if(t){e.preventDefault();hold[t.dataset.t]=1;real.p=performance.now()}});addEventListener('pointerup',()=>{hold[0]=hold[1]=0});addEventListener('pointercancel',()=>{hold[0]=hold[1]=0});
 function overlay(now){
   const s=now/1000,idle=now-real.t>2500;
-  if(idle&&!calm){const q=Math.floor(s*2.2)%8,want=[['KeyW'],['KeyW','KeyD'],['KeyW','ShiftLeft'],['KeyA'],['KeyA','Space'],['KeyS'],['KeyW','KeyE'],['KeyD']][q];for(const[,c]of KEYS)if(held.has(c)!==want.includes(c))setK(c,want.includes(c));overlay.a=1}
+  if(idle&&!calm){const q=Math.floor(s*2.2),n=KEYS.length,want=n?[KEYS[q*7%n][1],q%3?'':KEYS[(q*5+2)%n][1]]:[];for(const[,c]of KEYS)if(held.has(c)!==want.includes(c))setK(c,want.includes(c));overlay.a=1}
   else if(overlay.a){overlay.a=0;KEYS.forEach(k=>setK(k[1],false))}
   mx*=.9;my*=.9;$('mv').setAttribute('cx',68+mx);$('mv').setAttribute('cy',148+my);
   let gp=null;try{gp=[...navigator.getGamepads()].find(Boolean)}catch{}
   const free=now-(real.p||-9999)>2500&&!calm;
-  for(const i of[0,1]){const goal=gp?gp.buttons[6+i].value:hold[i]?1:free?Math.max(0,Math.sin(s*1.5+i*2.2)):0;tr[i]+=(goal-tr[i])*(hold[i]?.09:.2);const h=60*tr[i];$('tf'+i).setAttribute('y',74-h);$('tf'+i).setAttribute('height',h);$('tt'+i).textContent=Math.round(tr[i]*100)+'%';
-    $('b'+i).setAttribute('fill',(gp?gp.buttons[4+i].pressed:!calm&&Math.sin(s*1.1+i*3)>.93)?'#ff2f45':SK[skin][2]);
-    const c=i?pad.R:pad.L,ax=gp?[gp.axes[i*2],gp.axes[i*2+1]]:calm?[0,0]:[Math.sin(s*(1.1+i*.5)),Math.cos(s*(1.4-i*.3))*.7];$('s'+i).setAttribute('cx',c[0]+ax[0]*13);$('s'+i).setAttribute('cy',c[1]+ax[1]*13)}
-  for(let i=0;i<4;i++)$('f'+i).setAttribute('fill',(gp?gp.buttons[[3,1,0,2][i]].pressed:!calm&&Math.floor(s*1.8)%6===i)?'#ff2f45':'#0b0b0d');
+  for(const i of[0,1]){const goal=gp?gp.buttons[6+i].value:hold[i]?1:free?Math.max(0,Math.sin(s*1.5+i*2.2)):0;tr[i]+=(goal-tr[i])*(hold[i]?.09:.2);const v=tr[i];$('tf'+i).setAttribute('fill',mixc(pad.rest,'#ff2f45',Math.min(v*1.05,1)));$('fin'+i).setAttribute('transform',`translate(0 ${1.5*v})`);$('ga'+i).setAttribute('stroke-dasharray',`${Math.max(v*100,.01)} 200`);$('tt'+i).textContent=Math.round(v*100)+'%';
+    $('b'+i).setAttribute('fill',(gp?gp.buttons[4+i].pressed:!calm&&Math.sin(s*1.1+i*3)>.93)?'#ff2f45':pad.trim);
+    const c=i?pad.R:pad.L,ax=gp?[gp.axes[i*2],gp.axes[i*2+1]]:calm?[0,0]:[Math.sin(s*(1.1+i*.5)),Math.cos(s*(1.4-i*.3))*.7];$('s'+i).setAttribute('cx',c[0]+ax[0]*3.6);$('s'+i).setAttribute('cy',c[1]+ax[1]*3.6);$('s'+i).setAttribute('fill',mixc(pad.knob,'#ff2f45',clamp((Math.hypot(...ax)-.06)*3,0,1)))}
+  for(let i=0;i<4;i++){const on=gp?gp.buttons[[3,1,0,2][i]].pressed:!calm&&Math.floor(s*1.8)%6===i;$('f'+i).setAttribute('fill',on?'#ff2f45':pad.key);$('l'+i).setAttribute(pad.ps?'stroke':'fill',on?'#fff':pad.ink)}
 }
 
 /* ---- editor */
@@ -367,7 +406,7 @@ function wave(now){const s=now/1000,n=44;wc.fillStyle='#0b0b0d';wc.fillRect(0,0,
 
 /* ---- text lists */
 $('tape').innerHTML=Array(2).fill(['Instant replay','Full recordings','Input overlay','Editor','Compressor','GIF maker','Video to MP3','Share links','Screenshots','Discord status'].map(t=>esc(t)+'<i></i>').join('')).join('');
-$('rows').innerHTML=[['Links in a click','Upload a clip and get a link that opens in any browser. Slow internet? cclips makes a smaller copy first when that is quicker.'],['Full recordings','Record as long as you like. If the PC crashes, the recording is rescued the next time you open cclips.'],['Your graphics card does the work','Uses the video encoder on AMD, NVIDIA or Intel graphics, so the processor stays free for your game.'],['It fixes itself','A frozen capture is noticed and restarted, and every new clip is checked before you need it.'],['One key for everything','Tap to clip, hold to record, if you want it that way. Every key can be changed.'],['Discord status','Show friends when you are clipping or recording.'],['Nine themes','From deep black to snow white, with your pick of accent.']].map(([a,b])=>`<div class="row"><h3>${esc(a)}</h3><p>${esc(b)}</p></div>`).join('');
+$('rows').innerHTML=[['Links in a click','Upload a clip and get a link that opens in any browser. Slow internet? cclips makes a smaller copy first when that is quicker.'],['Full recordings','Record as long as you like. If the PC crashes, the recording is rescued the next time you open cclips.'],['Stays out of the way','Hotkeys never block your other keys, so a Stream Deck and media keys keep working.'],['It fixes itself','A frozen capture is noticed and restarted, and every new clip is checked before you need it.'],['One key for everything','Tap to clip, hold to record, if you want it that way. Every key can be changed.'],['Discord status','Show friends when you are clipping or recording.'],['Nine themes','From deep black to snow white, with your pick of accent.']].map(([a,b])=>`<div class="row"><h3>${esc(a)}</h3><p>${esc(b)}</p></div>`).join('');
 
 /* ---- one loop for everything that moves */
 let last=0,acc=0;

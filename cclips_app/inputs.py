@@ -10,6 +10,7 @@ from __future__ import annotations
 import bisect
 import ctypes
 import os
+import struct
 import threading
 import time
 from collections import deque
@@ -97,6 +98,9 @@ class XInput:
 
 
 # ------------------------------------------------------------------ raw input: mouse movement, wheel, PlayStation pads
+_HEAD, _MOUSE = struct.Struct("<II"), struct.Struct("<H2xH6xii")          # RAWINPUTHEADER start; RAWMOUSE flags, buttons, x, y
+
+
 class RawInput(threading.Thread):
     def __init__(self, mouse: bool, pads: bool):
         super().__init__(daemon=True)
@@ -130,6 +134,28 @@ class RawInput(threading.Thread):
                 st = parse_sony(pid, body[8 + size * (count - 1):8 + size * count])
                 if st:
                     self.pad, self.pad_t = st, time.time()
+
+    def handle_many(self, view, count: int, head: int, pid_of) -> None:
+        """A block of reports as GetRawInputBuffer writes it: each starts on an 8 byte border."""
+        at = dx = dy = 0
+        for _ in range(count):
+            kind, size = _HEAD.unpack_from(view, at)
+            if size < head:
+                break
+            if kind == 0 and size >= head + 20:
+                flags, btn, x, y = _MOUSE.unpack_from(view, at + head)
+                if btn or flags & 1:                   # wheel and buttons, or a tablet: the careful way
+                    self.handle(0, 0, bytes(view[at + head:at + size]), pid_of)
+                else:
+                    dx += x
+                    dy += y
+            else:
+                self.handle(kind, int.from_bytes(view[at + 8:at + 16], "little"), bytes(view[at + head:at + size]), pid_of)
+            at += (size + 7) & ~7
+        if dx or dy:
+            with self.lock:
+                self.dx += dx
+                self.dy += dy
 
     def run(self):
         try:
@@ -178,8 +204,22 @@ class RawInput(threading.Thread):
             return ids[h]
         head = 8 + 2 * ctypes.sizeof(ctypes.c_void_p)
         buf, msg = ctypes.create_string_buffer(4096), Msg()
+        ptr = ctypes.sizeof(ctypes.c_void_p)
+        big = (ctypes.c_uint64 * 8192)()               # 64 KB, lined up the way Windows wants it
+        u.GetRawInputBuffer.argtypes, u.GetRawInputBuffer.restype = [ctypes.c_void_p, ctypes.POINTER(w.UINT), w.UINT], w.UINT
+        view, bulk = memoryview(big).cast("B"), ptr == 8
         while not self.quit.is_set():
             got = False
+            # Gaming mice report 1000 to 8000 times a second. Taking all reports at once costs one call instead of four per report.
+            while bulk:
+                n = w.UINT(ctypes.sizeof(big))
+                r = u.GetRawInputBuffer(big, ctypes.byref(n), head)
+                if r == 0xFFFFFFFF:
+                    bulk = False                       # not available: one by one, below
+                if r in (0, 0xFFFFFFFF):
+                    break
+                got = True
+                self.handle_many(view, r, head, pid_of)
             while u.PeekMessageW(ctypes.byref(msg), None, 0, 0, 1):
                 got = True
                 if msg.message == 0x00FF:
@@ -189,7 +229,7 @@ class RawInput(threading.Thread):
                         raw = buf.raw[:r]
                         self.handle(int.from_bytes(raw[0:4], "little"), int.from_bytes(raw[8:8 + ctypes.sizeof(ctypes.c_void_p)], "little"), raw[head:], pid_of)
                 u.DefWindowProcW(msg.hwnd, msg.message, msg.wp, msg.lp)
-            time.sleep(0.004 if got else 0.008)
+            time.sleep(0.008 if bulk else 0.004 if got else 0.008)
         off = (Dev * len(use))(*[Dev(p, us, 0x1, None) for p, us in use])
         u.RegisterRawInputDevices(off, len(use), ctypes.sizeof(Dev))
         u.DestroyWindow(hwnd)

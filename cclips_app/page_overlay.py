@@ -4,13 +4,13 @@ from __future__ import annotations
 import time
 
 from PySide6.QtCore import QPointF, QRectF, Qt, QTimer
-from PySide6.QtGui import QColor, QLinearGradient, QPainter, QPainterPath, QPixmap, QPolygonF
+from PySide6.QtGui import QColor, QGuiApplication, QLinearGradient, QPainter, QPainterPath, QPixmap, QPolygonF
 from PySide6.QtWidgets import (QColorDialog, QComboBox, QGridLayout, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QSizePolicy,
                                QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
 
 from . import theme
 from .inputs import VK
-from .overlay import ANCHORS, LAYOUTS, PADS, OverlayRenderer, demo_state, wanted_keys
+from .overlay import ANCHORS, LAYOUTS, PADS, PRESET, OverlayRenderer, demo_state, split_keys, wanted_keys
 from .ui_common import Ctx, Seg, SliderField, SmoothScrollArea, Switch, button, card, muted
 
 
@@ -25,7 +25,7 @@ class Preview(QWidget):
         self.setSizePolicy(p)
         self.setMinimumWidth(480)
         self.timer = QTimer(self)
-        self.timer.setInterval(16)
+        self.timer.setInterval(33)            # 30 pictures a second is plenty for a preview
         self.timer.timeout.connect(self._tick)
         self.scene = QPixmap()
         self.reload()
@@ -53,6 +53,8 @@ class Preview(QWidget):
         super().hideEvent(e)
 
     def _tick(self):
+        if not self.window().isActiveWindow() and not self.live and QGuiApplication.platformName() != "offscreen":
+            return                            # nobody is looking: a game is in front
         now = time.time()
         self.rd.step(now, self.ctx.hub.state if self.live else demo_state(now % 1000))
         self.update()
@@ -170,13 +172,26 @@ class OverlayPage(QWidget):
         row.addStretch(1)
         l.addLayout(row)
         g = self._grid(l)
-        self.layout_cb = self._combo([(n, n) for n in LAYOUTS], o["key_layout"])
+        self.layout_cb = self._combo(self._layouts(), o["key_layout"])
         self.keys = QLineEdit(o["keys"])
-        self.keys.setPlaceholderText("W,A,S,D,SHIFT,CTRL,SPACE,E,Q")
+        self.keys.setPlaceholderText("Q W E | A S D | SHIFT SPACE")
+        self.keys.setToolTip("Put a space between keys. | starts a new row.")
+        self.preset_box = QWidget()
+        pb = QHBoxLayout(self.preset_box)
+        pb.setContentsMargins(0, 0, 0, 0)
+        self.preset_name = QLineEdit()
+        self.preset_name.setPlaceholderText("Name, for example Valorant")
+        self.preset_name.setMaxLength(30)
+        self.preset_name.returnPressed.connect(self.save_preset)
+        self.preset_del = button("Delete", "danger", self.delete_preset)
+        pb.addWidget(self.preset_name, 1)
+        pb.addWidget(button("Save preset", "primary", self.save_preset))
+        pb.addWidget(self.preset_del)
+        self.preset_lbl = QLabel("Preset")
         self.pos = self._combo([(a, a) for a in ANCHORS], o["position"])
         self.scale = SliderField(50, 250, int(o["scale"]), 5, suffix="%", width=0)
         self.keys_lbl = QLabel("Keys")
-        for r, (t, w) in enumerate((("Layout", self.layout_cb), (self.keys_lbl, self.keys), ("Position", self.pos), ("Size", self.scale))):
+        for r, (t, w) in enumerate((("Layout", self.layout_cb), (self.keys_lbl, self.keys), (self.preset_lbl, self.preset_box), ("Position", self.pos), ("Size", self.scale))):
             g.addWidget(t if isinstance(t, QLabel) else QLabel(t), r, 0)
             g.addWidget(w, r, 1)
         self.keys_note = muted("")
@@ -238,7 +253,7 @@ class OverlayPage(QWidget):
 
         # ---- combos
         c, l = card("Combos")
-        l.addWidget(muted("Press a sequence within the time window and its name pops up, with a counter when you repeat it. Separate steps with commas. Use keys "
+        l.addWidget(muted("Press a sequence within the time window and its name pops up, with a counter when you repeat it. Put a space between steps. Use keys "
                           "(W, SPACE, CTRL), mouse (LMB, RMB, MMB, WHEELUP, WHEELDOWN) or controller (A B X Y LB RB LT RT UP DOWN LEFT RIGHT START BACK). "
                           "CTRL+C means both at once."))
         self.table = QTableWidget(0, 3)
@@ -247,10 +262,10 @@ class OverlayPage(QWidget):
         self.table.horizontalHeader().setSectionResizeMode(1, QHeaderView.Stretch)
         self.table.setMinimumHeight(170)
         for cdef in o["combos"]:
-            self._add_row(cdef["name"], cdef["seq"], cdef["window"])
+            self._add_row(cdef["name"], cdef["seq"].replace(",", " "), cdef["window"])
         l.addWidget(self.table)
         row = QHBoxLayout()
-        row.addWidget(button("Add combo", None, lambda: (self._add_row("New combo", "A,B", 700), self.changed())))
+        row.addWidget(button("Add combo", None, lambda: (self._add_row("New combo", "A B", 700), self.changed())))
         row.addWidget(button("Remove selected", "danger", self.remove_row))
         row.addStretch(1)
         l.addLayout(row)
@@ -260,14 +275,15 @@ class OverlayPage(QWidget):
         self._loading = False
         for w in (self.enabled, self.kb, self.ms, self.pad, self.move, self.cps, self.pct, self.hist, self.cmb, self.recs, self.clean):
             w.toggled.connect(self.changed)
-        for w in (self.layout_cb, self.pos, self.skin, self.pad_pos):
+        for w in (self.pos, self.skin, self.pad_pos):
             w.currentIndexChanged.connect(self.changed)
+        self.layout_cb.currentIndexChanged.connect(self._picked)
         for w in (self.scale, self.pad_scale, self.opacity, self.margin):
             w.valueChanged.connect(self.changed)
         self.keys.textEdited.connect(self.changed)
         self.table.itemChanged.connect(self.changed)
         ctx.themeChanged.connect(self.preview.reload)
-        self._keys_row()
+        self._picked()
 
     # ------------------------------------------------------------------ small helpers
     @staticmethod
@@ -287,13 +303,64 @@ class OverlayPage(QWidget):
         cb.setCurrentIndex(max(cb.findData(cur), 0))
         return cb
 
+    def _layouts(self) -> list:
+        mine = [(n, PRESET + n) for n in sorted(self.ctx.settings["overlay"].get("key_presets", {}), key=str.lower)]
+        return [(n, n) for n in LAYOUTS if n != "Custom"] + mine + [("Custom" if not mine else "New custom", "Custom")]
+
+    def _fill_layouts(self, pick: str):
+        self._loading = True
+        self.layout_cb.clear()
+        for t, v in self._layouts():
+            self.layout_cb.addItem(t, v)
+        self.layout_cb.setCurrentIndex(max(self.layout_cb.findData(pick), 0))
+        self._loading = False
+        self._picked()
+
+    def _picked(self, *_):
+        """Another layout was chosen: show its keys and name."""
+        if self._loading:
+            return
+        name, o = self.layout_cb.currentData() or "", self.ctx.settings["overlay"]
+        self._loading = True
+        if name.startswith(PRESET):
+            self.preset_name.setText(name[len(PRESET):])
+            self.keys.setText(o["key_presets"].get(name[len(PRESET):], ""))
+        elif name == "Custom":
+            self.preset_name.clear()
+            self.keys.setText(" ".join(split_keys(o["keys"])))
+        self._loading = False
+        self.changed()
+
+    def save_preset(self):
+        name, keys = self.preset_name.text().strip(), split_keys(self.keys.text())
+        if not name or not [k for k in keys if k != "|"]:
+            self.ctx.toast("Type some keys and give the preset a name first.")
+            return
+        o, old = self.ctx.settings["overlay"], self.layout_cb.currentData() or ""
+        new = name not in o["key_presets"]
+        o["key_presets"][name] = " ".join(keys)
+        if old.startswith(PRESET) and old != PRESET + name:       # the name was changed: rename instead of leaving a double
+            o["key_presets"].pop(old[len(PRESET):], None)
+            new = False
+        self._fill_layouts(PRESET + name)
+        self.ctx.toast(f"Preset {name} {'saved' if new else 'updated'}.")
+
+    def delete_preset(self):
+        name = self.layout_cb.currentData() or ""
+        if name.startswith(PRESET):
+            self.ctx.settings["overlay"]["key_presets"].pop(name[len(PRESET):], None)
+            self._fill_layouts("WASD")
+            self.ctx.toast(f"Preset {name[len(PRESET):]} deleted.")
+
     def _keys_row(self):
-        custom = self.layout_cb.currentData() == "Custom"
-        self.keys.setVisible(custom)
-        self.keys_lbl.setVisible(custom)
+        name = self.layout_cb.currentData() or ""
+        custom = name == "Custom" or name.startswith(PRESET)
+        for w in (self.keys, self.keys_lbl, self.preset_box, self.preset_lbl):
+            w.setVisible(custom)
+        self.preset_del.setVisible(name.startswith(PRESET))
         bad = [k for k in wanted_keys(self.ctx.settings["overlay"]) if k not in VK] if custom else []
         self.keys_note.setText(("cclips does not know these keys: " + ", ".join(bad)) if bad else
-                               "Only the keys shown here are ever read. Anything else you type is ignored, and inputs are never written to disk.")
+                               ("Put a space between keys, and | where a new row should start. " if custom else "") + "Only the keys shown here are ever read. Anything else you type is ignored, and inputs are never written to disk.")
 
     def _source(self, live):
         self.preview.live = bool(live)
@@ -336,9 +403,11 @@ class OverlayPage(QWidget):
     def changed(self, *_):
         if self._loading:
             return
-        o = self.ctx.settings["overlay"]
+        o, name = self.ctx.settings["overlay"], self.layout_cb.currentData() or "WASD"
+        if name.startswith(PRESET):                               # edits to a saved preset are kept as you type
+            o["key_presets"][name[len(PRESET):]] = " ".join(split_keys(self.keys.text()))
         o.update(enabled=self.enabled.isChecked(), keyboard=self.kb.isChecked(), mouse=self.ms.isChecked(), controller=self.pad.isChecked(),
-                 show_history=self.hist.isChecked(), show_combos=self.cmb.isChecked(), key_layout=self.layout_cb.currentData(), keys=self.keys.text(),
+                 show_history=self.hist.isChecked(), show_combos=self.cmb.isChecked(), key_layout=name, keys=self.keys.text() if name == "Custom" else o["keys"],
                  position=self.pos.currentData(), pad_position=self.pad_pos.currentData(), margin=self.margin.value(), scale=self.scale.value(),
                  pad_scale=self.pad_scale.value(), pad_skin=self.skin.currentData(), opacity=self.opacity.value(), trigger_pct=self.pct.isChecked(),
                  mouse_move=self.move.isChecked(), show_cps=self.cps.isChecked(), recordings=self.recs.isChecked(), keep_clean=self.clean.isChecked())

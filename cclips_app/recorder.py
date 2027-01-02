@@ -70,6 +70,10 @@ def recover_sessions(tools: Tools, settings: dict, keep: Path | None = None) -> 
     """At launch: turn recordings left behind by a crash into files and clear old buffers. Returns (saved paths, errors)."""
     saved, errors = [], []
     root = buffer_root(settings)
+    n = core.stop_strays(root)
+    if n:
+        errors.append(f"{n} recorder process{'es' if n > 1 else ''} from an earlier cclips that did not close properly {'were' if n > 1 else 'was'} still running and slowing your PC down. Stopped.")
+        time.sleep(0.5)                          # let go of their files
     if not root.is_dir():
         return saved, errors
     if root == data_dir() / "buffer":
@@ -186,6 +190,8 @@ class ReplayBuffer:
         self._pins: list = []         # segment indexes being read by a save; never deleted
         self._log = None
         self._frozen = ""             # set by the picture check
+        self.bad_gpu = False          # the picture made on the graphics card does not look like the screen
+        self._off_color = 0
         self._last_saved = -1
         self.t_start = 0.0
         self.stats = dict(frame=0, dup=0, drop=0, speed=0.0, fps=0.0)
@@ -202,14 +208,28 @@ class ReplayBuffer:
             f.stop()
         self.feeders = []
 
-    def gpu_direct(self) -> bool:
-        """Frames go from Desktop Duplication straight into the graphics card's encoder and never touch the CPU.
-        NVIDIA only: AMD's encoder refused these frames on a real PC (ffmpeg 9.1), and the standard path held 60 fps there."""
+    def gpu_path(self) -> str:
+        """How pictures travel: "nvenc" or "amf" when they never leave the graphics card, "" when the CPU converts their colours.
+        NVIDIA's encoder takes the captured picture as it is. AMD's refused it on a real PC (ffmpeg 9.1), so there AMD's own converter
+        on the card (vpp_amf) turns it into the format the encoder wants. If a card refuses, _diagnose goes back to the CPU way."""
         s, geom = self.s, self.s.get("display_geom")
         h = int(s.get("max_height") or 0)
-        return bool(IS_WIN and not TEST_SOURCE and s.get("gpu_direct", True) and s["capture"] == "ddagrab"
-                    and not (s.get("capture_source") == "window" and s.get("window_title"))
-                    and real_encoder(s).endswith("_nvenc") and (not h or (geom and geom[3] <= h)))
+        if not (IS_WIN and not TEST_SOURCE and s.get("gpu_direct", True) and s["capture"] == "ddagrab"
+                and not (s.get("capture_source") == "window" and s.get("window_title"))):
+            return ""
+        enc = real_encoder(s)
+        if enc.endswith("_nvenc") and (not h or (geom and geom[3] <= h)):
+            return "nvenc"
+        if enc.endswith("_amf") and core.filter_has_option(self.tools.ffmpeg, "vpp_amf", "color_profile"):
+            return "amf"
+        return ""
+
+    def gpu_direct(self) -> bool:
+        return bool(self.gpu_path())
+
+    def cpu_time(self) -> float:
+        """Processor seconds the running recorder processes have used."""
+        return sum(core.cpu_time(getattr(p, "_handle", None), p.pid) for p in (self.proc, self.aproc) if p and p.poll() is None)
 
     def by_updates(self) -> bool:
         return bool(IS_WIN and not TEST_SOURCE and self.s["capture"] == "ddagrab" and not (self.s.get("capture_source") == "window" and self.s.get("window_title"))
@@ -222,7 +242,12 @@ class ReplayBuffer:
         if not self.running or self._stop.is_set() or not self.by_updates():
             return False
         quiet = time.time() - self._moved
-        return quiet > (0.12 if self._busy or self.stats["frame"] < 1 else 4.0)
+        return quiet > (0.12 if self.hurry else 4.0)
+
+    @property
+    def hurry(self) -> bool:
+        """Somebody is waiting for a picture right now: the recorder has just started, or a clip is being saved."""
+        return bool(self._busy or self.stats["frame"] < 1)
 
     def _video_input(self) -> list:
         s, fps, m = self.s, int(self.s["fps"]), int(bool(self.s["draw_mouse"]))
@@ -257,19 +282,23 @@ class ReplayBuffer:
 
     def build_cmd(self) -> list:
         s, ff, fps = self.s, self.tools.ffmpeg, int(self.s["fps"])
-        direct = self.gpu_direct()
-        cmd = [ff, "-hide_banner", "-loglevel", "warning", "-nostats", "-progress", "pipe:1", "-y"] + self._video_input()
+        direct = self.gpu_path()
+        cmd = [ff, "-hide_banner", "-loglevel", "warning", "-nostats", "-progress", "pipe:1", "-y"]
+        cmd += ["-filter_complex_threads", "1" if direct else "2"] + self._video_input()
         # Shift the picture onto the shared clock but keep the capture's own even spacing. The offset is the smallest delay seen
         # so far between a frame's stamp and the real time, so ffmpeg's slow first frame does not count.
         vf = ["settb=1/90000", f"setpts='st(0,(RTCTIME/1000000-{self.t_zero:.6f})/TB-(PTS-STARTPTS));"
                                "st(1,if(eq(N,0),ld(0),min(ld(1),ld(0))));PTS-STARTPTS+ld(1)'"]
+        mh = int(s["max_height"])
+        size = f"w=-2:h='trunc(min({mh},ih)/2)*2':" if mh else "w='trunc(iw/2)*2':h='trunc(ih/2)*2':"
+        tags = "setparams=range=tv:color_primaries=bt709:color_trc=bt709:colorspace=bt709"
+        if direct == "amf":
+            vf += [f"vpp_amf={size}format=nv12:scale_type=bicubic:color_profile=bt709:in_color_range=full:out_color_range=studio", tags]
         if not direct:
-            mh = int(s["max_height"])
-            size = f"w=-2:h='trunc(min({mh},ih)/2)*2':" if mh else "w='trunc(iw/2)*2':h='trunc(ih/2)*2':"
             # HD video is BT.709 everywhere; saying so (and converting that way) keeps colours true to the game
             vf.append(f"scale={size}flags=bicubic:out_color_matrix=bt709:out_range=tv")
             vf.append("format=" + ("nv12" if s["encoder"] not in ("libx264", "libx265") else "yuv420p"))
-            vf.append("setparams=range=tv:color_primaries=bt709:color_trc=bt709:colorspace=bt709")
+            vf.append(tags)
         cmd += ["-filter_complex", f"[0:v]{','.join(vf)}[v]", "-map", "[v]"]
         cmd += venc_args(s, fps, self.SEG, ff) + ["-r", str(fps)] + fps_mode_args(ff)
         return cmd + ["-force_key_frames", f"expr:gte(t,n_forced*{self.SEG})", "-f", "segment", "-segment_time", str(self.SEG),
@@ -342,9 +371,8 @@ class ReplayBuffer:
     # -- lifecycle ----------------------------------------------------------------
     def _priority(self) -> str:
         p = str(self.s.get("recorder_prio", "auto"))
-        if p == "auto":      # with GPU encoding the recorder needs almost no CPU, but it must get it on time
-            return "normal" if self.s["encoder"] == "libx264" else "above"
-        return p
+        # The game always comes first. "Above normal" pushed games and their mouse handling aside (lower fps, a jumpy cursor).
+        return "normal" if p == "auto" else p
 
     def start(self):
         if self.running:
@@ -357,6 +385,7 @@ class ReplayBuffer:
         prio = self._priority()
         self.proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                      stderr=self._log, creationflags=NOWIN | core.prio_flags(prio))
+        core.tie(self.proc)
         core.lower_priority(self.proc, prio)
         self.t_start = self._moved = time.time()
         self._frozen = ""
@@ -370,7 +399,7 @@ class ReplayBuffer:
             _wipe(self.dir)
             raise
         # started = real frames are arriving, not just "the process has not died yet"
-        deadline = time.time() + 15
+        deadline = time.time() + (7 if self.gpu_path() == "amf" else 15)          # do not wait long for a card that will not do it
         while self.stats["frame"] < 1 and self.proc.poll() is None and time.time() < deadline:
             time.sleep(0.05)
         if self.proc.poll() is not None or self.stats["frame"] < 1:
@@ -393,9 +422,10 @@ class ReplayBuffer:
         if not cmd:
             return
         self._alog = open(data_dir() / "recorder_sound.log", "wb")
-        prio = "above" if self._priority() == "above" else "normal"
+        prio = "above" if self._priority() == "above" else "normal"     # only when chosen by hand
         self.aproc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=self._alog,
                                       creationflags=NOWIN | core.prio_flags(prio))
+        core.tie(self.aproc)
         for f in self.feeders:
             f.serve()
         t = time.time()
@@ -621,7 +651,14 @@ class ReplayBuffer:
                         self._frozen = "the screen was moving but no video arrived"
                 except Exception:  # noqa: BLE001
                     pass
-            if n % 4 == 0 and not self._frozen:
+            # When the screen sets the pace, a new picture only comes when something changed, so a stuck one is rare: look less often,
+            # because each look starts ffmpeg.
+            if n in (5, 9, 13) and self.gpu_path() == "amf" and not self._frozen:
+                try:
+                    self._color_check(segs)
+                except Exception:  # noqa: BLE001
+                    pass
+            if n % (16 if self.by_updates() else 4) == 0 and not self._frozen:
                 try:
                     self._frozen = self._picture_check(segs)
                 except Exception:  # noqa: BLE001 - a helper check must never hurt the recording
@@ -649,11 +686,26 @@ class ReplayBuffer:
         self._stop.set()
         return f"STALL: capture froze, {why}. Restarting the capture."
 
-    def _thumb(self, seg: Path) -> bytes:
-        r = subprocess.run([self.tools.ffmpeg, "-v", "error", "-i", str(seg), "-frames:v", "1", "-an", "-vf",
-                            "scale=64:36:flags=area,format=gray", "-f", "rawvideo", "-"], capture_output=True,
+    def _color_check(self, segs: list):
+        """The first seconds after starting: does the picture made on the graphics card look like the screen? A card can accept
+        everything and still deliver green or black. Twice clearly different = use the standard path."""
+        if len(segs) < 2:
+            return
+        # last frame of the newest finished piece, next to the screen right now
+        real, own = core.mean_color(core.screen_sample(self.s.get("display_geom"), True)), core.mean_color(self._thumb(segs[-2], "bgra", True))
+        if not real or not own or max(real) < 12:             # exclusive fullscreen can look black from outside: no verdict
+            return
+        if max(abs(a - b) for a, b in zip(real, own)) > 55:
+            self._off_color += 1
+            if self._off_color >= 2:
+                self.bad_gpu, self._frozen = True, "the picture made on the graphics card did not look like the screen"
+
+    def _thumb(self, seg: Path, fmt: str = "gray", last: bool = False) -> bytes:
+        r = subprocess.run([self.tools.ffmpeg, "-v", "error", "-i", str(seg), *([] if last else ["-frames:v", "1"]), "-an", "-vf",
+                            f"scale=64:36:flags=area,format={fmt}", "-f", "rawvideo", "-"], capture_output=True,
                            creationflags=NOWIN | core.prio_flags("idle"), timeout=10)
-        return r.stdout[:64 * 36]
+        size = 64 * 36 * (4 if fmt == "bgra" else 1)
+        return r.stdout[-size:] if last else r.stdout[:size]
 
     def _picture_check(self, segs: list) -> str:
         """Desktop Duplication can keep repeating one old picture while time runs on. If the recorded picture has not changed
@@ -805,17 +857,30 @@ class ReplayBuffer:
         except Exception:  # noqa: BLE001
             return 0.0
 
-    def _finished_pieces(self) -> list:
-        """Every complete piece up to this very moment. Waits (about a second at most) for the one being written, so a clip
-        ends at the key press and not before it."""
+    def _ends_at(self, seg: Path) -> float:
+        """Wall clock time up to which this finished piece shows the game."""
+        return self.t_zero + self._starts_at(seg) + 0.001 + self._lead - 1.4 + self.SEG
+
+    def _finished_pieces(self, until: float = 0.0) -> list:
+        """Every complete piece, up to and including the one that shows the moment `until`. Normally that is the piece being written
+        now. On a busy PC the recorder can be a few seconds behind the game: then it waits until the recording has really got there,
+        because a clip that ends before the key press has lost the very thing it was made for."""
         segs = self._segs()
         if not segs:
             return []
         cur, deadline = _idx(segs[-1]), time.time() + self.SEG + 1.5
-        while self.running and time.time() < deadline:
+        last_chance = time.time() + 20
+        while self.running and time.time() < min(deadline, last_chance):
             segs = self._segs()
             if segs and _idx(segs[-1]) > cur:
-                done = [f for f in segs if _idx(f) <= cur]
+                done = [f for f in segs if _idx(f) < _idx(segs[-1])]
+                try:
+                    behind = until - self._ends_at(done[-1]) if until and self.t_zero else 0.0
+                except (RuntimeError, OSError):
+                    behind = 0.0
+                if behind > 0.02:
+                    cur, deadline = _idx(segs[-1]), time.time() + self.SEG + 3.0       # one more piece, as long as they keep coming
+                    continue
                 if self.aproc:                   # sound arrives a moment after the picture: let the last bit come in
                     time.sleep(max(0.0, min(done[-1].stat().st_mtime + 0.6 - time.time(), 0.6)))
                 return done
@@ -848,7 +913,7 @@ class ReplayBuffer:
                 have = self._segs()
                 pin = max(_idx(have[-1]) - n, 0) if have else 0
                 self._pins.append(pin)
-            segs = [f for f in self._finished_pieces()[-n:] if f.exists() and f.stat().st_size > 0]
+            segs = [f for f in self._finished_pieces(until)[-n:] if f.exists() and f.stat().st_size > 0]
             if self.s.get("fresh_clips"):
                 segs = [f for f in segs if _idx(f) > self._last_saved]
             tail: list = []                     # only an unbroken run of pieces that ends right now
@@ -867,6 +932,31 @@ class ReplayBuffer:
             return out
         finally:
             self._end(pin)
+
+    # -- after the capture stopped by itself (a game went full screen, alt-tab, a driver hiccup)
+    def park(self):
+        """Stop, but keep the footage for a while, so the moment before the interruption can still be clipped."""
+        self._keep = True
+        self.stop()
+
+    def unpark(self):
+        self._keep = False
+        self._cleanup()
+
+    def save_parked(self, game: str = "", hold: bool = False) -> Path:
+        """The last `buffer_seconds` before the capture stopped."""
+        n = int(math.ceil(self.s["buffer_seconds"] / self.SEG))
+        segs = [f for f in self._segs() if f.stat().st_size > 0][-n:]
+        if not segs:
+            raise RuntimeError("Nothing was buffered before the capture restarted.")
+        with self._lock:
+            self._busy += 1
+        try:
+            out = self._write(segs, self.s["output_dir"], "clip", game, hold)
+            self._remember(out, segs)
+            return out
+        finally:
+            self._end()
 
     # -- full recordings (same capture process, segments are simply kept) ----------
     @property

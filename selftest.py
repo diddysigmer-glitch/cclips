@@ -266,12 +266,20 @@ def cmdline(**kw):
     return x, " ".join(x.build_cmd())
 x, line = cmdline()
 check("GPU path never touches the CPU", x.gpu_direct() and "hwdownload" not in line and "h264_nvenc" in line)
-check("AMD uses the standard path", not rec(encoder="h264_amf", display_geom=[0, 0, 1920, 1080]).gpu_direct())
+core.filter_has_option.cache_clear(); opt0, core.filter_has_option = core.filter_has_option, lambda f, flt, o: flt != "vpp_amf"
+check("AMD uses the standard path when ffmpeg has no AMD converter", not rec(encoder="h264_amf", display_geom=[0, 0, 1920, 1080]).gpu_direct())
+core.filter_has_option = lambda *a: True
+xa, la = cmdline(encoder="h264_amf", fps=120, max_height=720)
+check("AMD: capture, colours, size and encoding stay on the graphics card", xa.gpu_path() == "amf" and "hwdownload" not in la and ",scale=" not in la
+      and "vpp_amf=w=-2:h='trunc(min(720,ih)/2)*2':format=nv12" in la and "color_profile=bt709" in la, la[la.index("vpp_amf"):][:150])
+na = xa._diagnose("Error while filtering: vpp_amf")
+check("and goes back to the standard path when the card refuses", "Direct GPU" in na and "hwdownload" in " ".join(xa.build_cmd()) and "vpp_amf" not in " ".join(xa.build_cmd()))
+core.filter_has_option = opt0
 note = x._diagnose("Error: No capable devices found d3d11")
 x2, line2 = cmdline(gpu_direct=False)
 check("and falls back to the standard path first", "Direct GPU" in note and not x.gpu_direct() and "hwdownload" in line2 and "format=nv12" in line2)
 core.filter_has_option.cache_clear(); real_opt, core.filter_has_option = core.filter_has_option, lambda *a: True
-by = cmdline(fps=120, encoder="h264_amf")[1]
+by = cmdline(fps=120, encoder="h264_amf", gpu_direct=False)[1]
 check("the screen sets the pace, and frames are thinned out before they are copied", "framerate=240:dup_frames=0,fps=120,hwdownload" in by, by[by.index("ddagrab"):][:110])
 core.filter_has_option = lambda *a: False
 check("older ffmpeg without that option still works", "dup_frames" not in cmdline(fps=120)[1])
@@ -322,6 +330,13 @@ log.add(w0 - 1, (frozenset(), 0, 0, 0, pad_))
 log.add(w0 + 2.0, (frozenset({"W"}), 0, 0, 0, dict(pad_, rt=0.5)))
 log.add(w0 + 3.0, (frozenset(), 0, 0, 0, pad_))
 plain = Path(home) / "plain.mp4"; plain.write_bytes(Path(c).read_bytes())
+import shutil as _sh, resource as _rs  # noqa: E401,E402
+slow_ = c.with_name("gentle.mp4"); _sh.copy(c, slow_); len_ = core.probe(tools, slow_)["duration"]
+t_, u_ = time.time(), _rs.getrusage(_rs.RUSAGE_CHILDREN).ru_utime
+overlay_burn.burn(tools, str(slow_), w0, log, cfg, gentle=lambda: True); t_ = time.time() - t_
+check("overlay is drawn gently while you play", t_ >= len_ / overlay_burn.GENTLE * 0.9 and abs(core.probe(tools, slow_)["duration"] - len_) < 0.1,
+      f"{len_:.0f} s clip in {t_:.1f} s, {(_rs.getrusage(_rs.RUSAGE_CHILDREN).ru_utime - u_) / t_ * 100:.0f}% of one core (x264 here)")
+slow_.unlink()
 burned = overlay_burn.burn(tools, str(c), w0, log, cfg)
 i2_ = core.probe(tools, c)
 check("overlay job keeps length, sound and frame rate", i2_["n_audio"] == 3 and i2_["mix_index"] == 0 and abs(i2_["duration"] - i_["duration"]) < 0.1 and round(i2_["fps"]) == 60, burned)
@@ -437,6 +452,68 @@ sv_ = _hs.HTTPServer(("127.0.0.1", 0), _Up); threading.Thread(target=sv_.serve_f
 real_c, _h.HTTPSConnection = _h.HTTPSConnection, lambda host, timeout: _h.HTTPConnection("127.0.0.1", sv_.server_port, timeout=timeout)
 st_ = {}; url_ = share.upload(p_, "Litterbox (temporary)", "1h", stats=st_); _h.HTTPSConnection = real_c
 check("upload arrives complete and the speed is measured", url_.endswith("abc.mp4") and Path(p_).read_bytes() in seen_["body"] and st_["speed"] > 0, f"{st_['speed'] / 1e6:.0f} MB/s")
+
+# ---------------------------------------------------------------- v1.6.1: fewer resources
+import struct  # noqa: E402
+from cclips_app.inputs import RawInput  # noqa: E402
+def report(kind, body):
+    return (struct.pack("<IIQQ", kind, 24 + len(body), 7, 0) + body).ljust((24 + len(body) + 7) & ~7, b"\0")
+mouse_ = lambda x, y, btn=0, data=0: struct.pack("<HHHhIiiI", 0, 0, btn, data, 0, x, y, 0)
+pad_ = bytes([1, 128, 128, 128, 128, 0x28, 0, 0, 255, 0]); blk = b"".join([report(0, mouse_(3, -2)), report(0, mouse_(4, 5)), report(0, mouse_(0, 0, 0x400, 120)), report(2, struct.pack("<II", len(pad_), 1) + pad_)])
+ri = RawInput(True, True); ri.handle_many(memoryview(blk), 4, 24, lambda h: (0x054C, 0x05C4) if h == 7 else (0, 0))
+check("mouse and pad reports read in one block", ri.take() == (7, 3, 1) and ri.pad and "A" in ri.pad["buttons"] and ri.pad["lt"] == 1.0, ri.pad and sorted(ri.pad["buttons"]))
+many = report(0, mouse_(1, 1)) * 1000; c0 = time.process_time()
+for _ in range(8): ri.handle_many(memoryview(many), 1000, 24, None)
+check("an 8000 Hz mouse costs next to nothing", ri.take()[0] == 8000 and time.process_time() - c0 < 0.08, f"{(time.process_time() - c0) * 100:.1f}% of one core")
+b = rec(); b.start(); time.sleep(3); c1 = b.cpu_time(); time.sleep(1.5); c2 = b.cpu_time()
+check("CPU use of the recorder can be measured", 0 < c1 < c2, f"{(c2 - c1) / 1.5 * 100:.0f}% of one core with x264")
+seg_ = b._segs()[-2]; th_ = b._thumb(seg_, "bgra", True)
+real_s = core.screen_sample
+for name_, shot_, want_ in (("same picture", th_, False), ("green picture", bytes([0, 250, 0, 255]) * 2304, True), ("screen cannot be read", None, False), ("black fullscreen", bytes(9216), False)):
+    b.bad_gpu, b._off_color, b._frozen = False, 0, ""; core.screen_sample = lambda g=None, c=False, s=shot_: s
+    b._color_check(b._segs()); b._color_check(b._segs()); check(f"colour check: {name_}", b.bad_gpu == want_)
+core.screen_sample = real_s; b.stop()
+
+from cclips_app import hotkeys  # noqa: E402
+ev_ = []; tk_ = hotkeys.KeyTracker(0.05)
+tk_.add(hotkeys.Binding(frozenset({"f9"}), on_press=lambda: ev_.append("clip"))); tk_.add(hotkeys.Binding(frozenset({"ctrl", "f10"}), on_press=lambda: ev_.append("rec")))
+pressed_, asked_ = {}, set()
+def state_(vk):
+    asked_.add(vk); return pressed_.get(vk, 0)
+kp_ = hotkeys.KeyPoller(tk_, {k: hotkeys.vk_of(k) for k in ("f10", "f9", "ctrl")}, state_)
+for st_ in ({0x78: -32768}, {0x78: -32768}, {}, {0x78: 1}, {}, {0x79: -32768}, {}, {0x79: -32768, 0x11: -32768}, {}, {0xB3: -32768}):
+    pressed_ = st_; kp_.look()
+check("hotkeys without a keyboard hook: press, very quick tap, combination", ev_ == ["clip", "clip", "rec"], ev_)
+check("media and other keys are never even looked at", asked_ == {0x78, 0x79, 0x11}, sorted(map(hex, asked_)))
+
+# ---------------------------------------------------------------- v1.6.1: clipping on a busy PC, and right after the capture restarted
+import subprocess as _sp  # noqa: E402
+b = rec(); b.start(); time.sleep(6)
+hogs = [_sp.Popen([sys.executable, "-c", "while 1: pass"]) for _ in range(6)]           # a game that takes the whole CPU
+try:
+    time.sleep(4); t_ = time.time(); c_ = b.save("busy", until=t_)
+    e_ = b.clip_times[str(c_)] + core.probe(tools, c_)["duration"] - t_
+finally:
+    [h.kill() for h in hogs]
+check("on a busy PC the clip still ends at the key press", -0.15 < e_ < 0.1, f"{e_ * 1000:+.0f} ms, saved after {time.time() - t_:.1f} s")
+b.park(); left_ = len(b._segs()); c_ = b.save_parked("alt tab")
+check("footage from before a capture restart can still be clipped", left_ > 3 and abs(core.probe(tools, c_)["duration"] - 5) < 1.2, core.probe(tools, c_)["duration"])
+b.unpark(); check("and is cleaned up afterwards", not b.dir.exists())
+from cclips_app.overlay import parse_combos, split_keys  # noqa: E402
+check("keys with spaces, commas or nothing between them", split_keys("w a s d") == split_keys("W,A, S,D") == split_keys("wasd") == list("WASD") and split_keys("SHIFT Q|f1") == ["SHIFT", "Q", "|", "F1"])
+check("combos with spaces or commas", parse_combos([dict(name="x", seq="a b ctrl + c")])[0][1] == parse_combos([dict(name="x", seq="A,B,CTRL+C")])[0][1] == [["A"], ["B"], ["CTRL", "C"]])
+
+# a cclips that is closed by force must not leave its recorder running
+code_ = f"""import sys, os, time; sys.path.insert(0, {str(Path(__file__).parent)!r})
+from cclips_app import core, recorder
+s = core.Settings(); s.update(fps=30, encoder='libx264', buffer_dir={str(Path(home) / "stray")!r})
+b = recorder.ReplayBuffer(core.find_tools(s), s); b.start(); print('pid', b.proc.pid, b.aproc.pid, flush=True); os._exit(1)"""
+r_ = subprocess.run([sys.executable, "-c", code_], stdout=subprocess.PIPE, text=True); pids_ = [int(x) for x in r_.stdout.split()[1:]]
+alive_ = lambda p: Path(f"/proc/{p}/stat").exists() and Path(f"/proc/{p}/stat").read_text().rsplit(")", 1)[1].split()[0] != "Z"  # noqa: E731
+was_ = [alive_(p) for p in pids_]; b = rec(); b.start()
+n_ = core.stop_strays(Path(home) / "stray" / "cclips_buffer"); time.sleep(1)
+check("recorders left by a crashed cclips are found and stopped", len(pids_) == 2 and n_ == sum(was_) >= 1 and not any(map(alive_, pids_)) and b.running, (was_, n_))
+b.stop()
 
 print("\nALL PASSED" if ok_all else "\nSOME FAILED")
 sys.exit(0 if ok_all else 1)

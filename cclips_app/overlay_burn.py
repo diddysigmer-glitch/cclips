@@ -69,8 +69,23 @@ def finish(tools, pending: str, *a, keep_clean: bool = False, **k) -> dict:
         return dict(size=out.stat().st_size, out=str(out), problem=str(e) or type(e).__name__)
 
 
+GENTLE = 4.0            # times real time while replay is on
+
+
+def _thread_priority(level: int) -> None:
+    """Of the thread that draws the overlay (Windows): -2 lowest, 0 normal."""
+    if core.IS_WIN:
+        try:
+            import ctypes
+            k = ctypes.WinDLL("kernel32")
+            k.GetCurrentThread.restype, k.SetThreadPriority.argtypes = ctypes.c_void_p, [ctypes.c_void_p, ctypes.c_int]
+            k.SetThreadPriority(k.GetCurrentThread(), level)
+        except OSError:
+            pass
+
+
 def burn(tools, src: str, t0: float, log: InputLog, cfg: dict, progress=lambda f: None, cancel: threading.Event | None = None,
-         quality: int = 18, keep_clean: bool = False) -> dict:
+         quality: int = 18, keep_clean: bool = False, gentle=lambda: False) -> dict:
     """`t0` is the wall clock time of the clip's first frame. Replaces `src` when done; on any problem the clean clip stays."""
     cancel = cancel or threading.Event()
     src_p = Path(src)
@@ -102,16 +117,23 @@ def burn(tools, src: str, t0: float, log: InputLog, cfg: dict, progress=lambda f
         titles[info["mix_index"]] = core.MIX_TITLE
     fd, tmp = tempfile.mkstemp(prefix=".cclips_ov_", suffix=ext, dir=src_p.parent)          # hidden until it is complete
     os.close(fd)
-    cmd = [tools.ffmpeg, "-hide_banner", "-loglevel", "error", "-nostats", "-y", "-i", src, "-f", "rawvideo", "-pix_fmt", "rgba",
+    # While replay is on you are probably in a game: low priority, three threads, and no faster than GENTLE times real time.
+    calm = bool(gentle())
+    few = ["-threads", "3"] if calm else []
+    prio = "below" if calm else export.PRIORITY
+    cmd = [tools.ffmpeg, "-hide_banner", "-loglevel", "error", "-nostats", "-y", *(["-filter_complex_threads", "2"] if calm else []), *few, "-i", src, "-f", "rawvideo", "-pix_fmt", "rgba",
            "-video_size", f"{aw}x{ah}", "-framerate", str(fps), "-i", "pipe:0", "-filter_complex", ";".join(chain), "-map", f"[{cur}]", "-map", "0:a?"]
     cmd += export.video_args(enc, codec, "fast", "crf", max(quality - 1, 12), 0, ext.lstrip(".")) + ["-c:a", "copy", "-t", f"{dur:.3f}"]
     for i, t in titles.items():
         cmd += [f"-metadata:s:a:{i}", f"title={t}", f"-metadata:s:a:{i}", f"handler_name={t}"]
-    cmd += (["-movflags", "+faststart"] if ext == ".mp4" else []) + (["-threads", str(export.THREADS)] if export.THREADS else []) + [tmp]
+    cmd += (["-movflags", "+faststart"] if ext == ".mp4" else []) + (["-threads", str(export.THREADS)] if export.THREADS else few) + [tmp]
     try:
         with tempfile.TemporaryFile() as err:
-            pr = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=err, creationflags=core.NOWIN | core.prio_flags(export.PRIORITY))
-            core.lower_priority(pr, export.PRIORITY)
+            pr = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=err, creationflags=core.NOWIN | core.prio_flags(prio))
+            core.tie(pr)
+            core.lower_priority(pr, prio)
+            _thread_priority(-1 if calm else 0)
+            clock = time.time()
             img, last, data = QImage(aw, ah, QImage.Format_RGBA8888_Premultiplied), None, b""
             warm = t0 - 1.5                                        # run in, so history and combos from just before the clip are right
             while warm < t0:
@@ -149,7 +171,11 @@ def burn(tools, src: str, t0: float, log: InputLog, cfg: dict, progress=lambda f
                         data, last = bytes(img.constBits()), sig
                     pr.stdin.write(data)
                     n += 1
+                    if calm and n % 4 == 0:
+                        time.sleep(min(max(0.0, clock + n / (fps * GENTLE) - time.time()), 0.25))
                     if n % 15 == 0:
+                        if calm and not gentle():
+                            calm = False                       # replay was turned off: finish quickly
                         progress(min(n / total, 0.99))
                 pr.stdin.close()
             except (BrokenPipeError, OSError):
@@ -182,6 +208,7 @@ def burn(tools, src: str, t0: float, log: InputLog, cfg: dict, progress=lambda f
         progress(1.0)
         return dict(size=out.stat().st_size, out=str(out))
     finally:
+        _thread_priority(0)
         try:
             os.unlink(tmp)
         except OSError:

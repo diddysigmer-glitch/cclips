@@ -4,6 +4,30 @@ Replay-buffer clipping, a built-in editor, a target-size compressor and one-clic
 
 ![cclips mascot](assets/mascot.png)
 
+## What's new in 1.6.1
+**Your game comes first: better fps and a steady mouse cursor**
+- cclips never leaves a recorder running any more. Until now, a crash or a forced close in Task Manager left it recording unseen, and every time added one more. Leftovers from older versions are stopped when cclips starts.
+- The recorder no longer runs at a higher priority than your game, and no longer spreads its work over every CPU thread.
+- While replay is on, the overlay is drawn into clips at low priority instead of at full speed during your game.
+
+**Clipping in games**
+- On a busy PC a clip could end before you pressed the key. cclips now waits until the recording has really reached that moment.
+- When a game goes full screen or you alt-tab, the capture restarts. The footage from before is kept for a while, so you can still clip it.
+
+**Keyboard overlay presets**
+- Save your own key layouts with a name, switch between them, rename or delete them. Just put a space between keys (`Q W E | A S D`, where `|` starts a new row). Combos work with spaces too.
+
+**New controller look**
+- Solid controllers with separate triggers that turn red as you press, a curved gauge with the exact percentage, and sticks with a disc that follows your thumb. New white cclips design, now the default for Xbox style pads.
+
+**Lighter on your PC**
+- AMD graphics cards: the picture now stays on the card from capture to encoding. Before, the processor copied and converted every frame. If a card cannot do this, or the picture looks wrong, cclips goes back to the old way by itself.
+- Mouse movement for the overlay is read in blocks, so fast gaming mice cost next to nothing.
+- The freeze check starts far fewer helper processes, and the overlay preview rests while you play.
+- Hotkeys no longer use a keyboard hook. cclips only looks at its own keys, so it cannot delay or swallow Stream Deck, media or game keys any more.
+- On a still desktop cclips nudges the screen once instead of ten times in a row (a possible cause of a flickering cursor).
+- Settings > Performance shows how much CPU cclips uses right now, and how it is recording.
+
 ## What's new in 1.6.0
 **New tools**
 - GIF maker: pick a part of any video, set width, frame rate, speed and a caption, add a boomerang, and keep it under a size limit such as 10 MB.
@@ -192,4 +216,4 @@ Settings, logs, thumbnails: `%APPDATA%\cclips`. Clips: `Videos\cclips` unless ch
 
 ## Publishing updates automatically (GitHub Actions)
 Push a tag and GitHub builds the installer and makes the release:
-`git tag v1.6.0` then `git push origin v1.6.0`. The workflow is in `.github/workflows/release.yml`.
+`git tag v1.6.1` then `git push origin v1.6.1`. The workflow is in `.github/workflows/release.yml`.

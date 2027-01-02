@@ -11,7 +11,7 @@ from functools import lru_cache
 from dataclasses import dataclass, field
 
 from . import core
-from .core import NOWIN, filter_has_option, fps_mode_args, lower_priority, prio_flags
+from .core import NOWIN, filter_has_option, fps_mode_args, lower_priority, prio_flags, tie
 
 
 class Cancelled(Exception):
@@ -324,6 +324,7 @@ def _run(cmd, total, cb, cancel: threading.Event):
         cmd[-1:-1] = ["-threads", str(int(THREADS))]      # as an output option, so it limits the encoder
     proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
                             errors="replace", creationflags=NOWIN | prio_flags(PRIORITY), bufsize=1)
+    tie(proc)
     lower_priority(proc, PRIORITY)
     tail = deque(maxlen=20)
     for line in proc.stdout:
