@@ -11,7 +11,7 @@ from PySide6.QtWidgets import (QComboBox, QFileDialog, QHBoxLayout, QHeaderView,
 
 from . import core, share
 from .page_clips import library
-from .ui_common import Ctx, button, card, muted, Switch
+from .ui_common import Ctx, Seg, button, card, muted, Switch
 
 
 class SharePage(QWidget):
@@ -46,6 +46,12 @@ class SharePage(QWidget):
         cl.addLayout(row)
         self.blurb = muted("")
         cl.addWidget(self.blurb)
+        row = QHBoxLayout()
+        row.addWidget(QLabel("Link"))
+        self.fast = Seg([("Fast", True), ("Full quality", False)], bool(ctx.settings.get("share_fast", True)))
+        row.addWidget(self.fast)
+        row.addWidget(muted("Fast makes a smaller copy first (up to 1080p, 60 fps) when that gets you the link sooner."), 1)
+        cl.addLayout(row)
         self.prep = Switch("Prepare automatically (mix mic + desktop audio, make it web-ready, shrink to fit the host's limit)")
         self.prep.setChecked(True)
         cl.addWidget(self.prep)
@@ -151,20 +157,23 @@ class SharePage(QWidget):
                 s["share_consent"] = True
                 s.save()
         s["share_provider"], s["share_expiry"] = prov, exp if exp != "never" else s.get("share_expiry", "72h")
+        s["share_fast"] = fast = bool(self.fast.value())
         s.save()
-        tools, do_prep = self.ctx.tools, self.prep.isChecked()
+        tools, do_prep, speed = self.ctx.tools, self.prep.isChecked(), float(s.get("share_speed") or 0)
+
+        began = time.time()
 
         def work(emit, cancel):
             send, temp = path, None
             if do_prep:
                 emit(("status", "Preparing the clip..."))
-                send, is_tmp, note = share.prepare(tools, path, prov, lambda f: emit(("p", f * 0.5)), cancel)
+                send, is_tmp, note = share.prepare(tools, path, prov, lambda f: emit(("p", f * 0.3)), cancel, fast, speed)
                 temp = send if is_tmp else None
                 emit(("status", note))
             emit(("status", "Uploading..."))
-            base = 0.5 if do_prep else 0.0
-            url = share.upload(send, prov, exp, lambda f: emit(("p", base + f * (1 - base))), cancel)
-            return dict(url=url, prov=prov, exp=exp, path=path, size=core.fmt_size(Path(send).stat().st_size), temp=temp)
+            base, stats = 0.3 if do_prep else 0.0, {}
+            url = share.upload(send, prov, exp, lambda f: emit(("p", base + f * (1 - base))), cancel, stats)
+            return dict(speed=stats.get("speed", 0), took=time.time() - began, url=url, prov=prov, exp=exp, path=path, size=core.fmt_size(Path(send).stat().st_size), temp=temp)
 
         self.go.setEnabled(False)
         self.cancel.show()
@@ -197,7 +206,10 @@ class SharePage(QWidget):
         self.link.setText(r["url"])
         for b in (self.copy, self.copy_msg, self.open):
             b.setEnabled(True)
-        self.status.setText(f"Uploaded ({r['size']}). Link copied to your clipboard.")
+        if r["speed"]:                               # remember how fast this line is, mostly trusting the newest upload
+            old = float(self.ctx.settings.get("share_speed") or 0)
+            self.ctx.settings["share_speed"] = r["speed"] if not old else old * 0.3 + r["speed"] * 0.7
+        self.status.setText(f"Uploaded {r['size']} in {r['took']:.0f} s. Link copied to your clipboard.")
         QGuiApplication.clipboard().setText(r["url"])
         hist = self.ctx.settings["share_history"]
         hist.insert(0, dict(clip=Path(r["path"]).name, host=r["prov"], url=r["url"], time=time.strftime("%b %d %H:%M"),

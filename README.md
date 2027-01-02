@@ -4,6 +4,31 @@ Replay-buffer clipping, a built-in editor, a target-size compressor and one-clic
 
 ![cclips mascot](assets/mascot.png)
 
+## What's new in 1.6.0
+**New tools**
+- GIF maker: pick a part of any video, set width, frame rate, speed and a caption, add a boomerang, and keep it under a size limit such as 10 MB.
+- Video to MP3: takes your clips and any other video on your PC. Also M4A and WAV, many files at once, game sound or microphone only.
+
+**Clips**
+- Every clip shows its size in MB on the picture, before you open it.
+- The Back button is at the top right when you watch a clip.
+
+**Editor**
+- New tidy layout: video on the left, one panel with Audio, Text and images, and Export on the right, one toolbar, and a timeline over the full width.
+- Text with a % sign no longer makes the export fail.
+
+**Compressor**
+- Shows all your clips by itself. Click the ones you want. Other videos can still be added or dropped in.
+
+**Website**
+- The cclips website is in the `docs` folder. To put it online: GitHub repo > Settings > Pages > Deploy from a branch > `main`, folder `/docs`.
+
+**Credit**
+- "ccrepz made this" in the corner of the side bar.
+
+**Links**
+- Faster links: cclips measures your upload speed and makes a smaller copy first when that gets you the link sooner. Choose Full quality to send the clip as it is.
+
 ## What's new in 1.5.0
 **Overlay**
 - The overlay now reliably ends up in the clip. A clip appears in your folder once its overlay is drawn in, so you can no longer open it too early.
@@ -120,6 +145,7 @@ Replay-buffer clipping, a built-in editor, a target-size compressor and one-clic
 | Clips | Thumbnails of clips and recordings (mp4/mkv/webm). Edit, **Show in folder**, **Copy clip** (copies the file itself), Copy path, **Share link**, Delete. |
 | Editor | Split (S), delete segment (Del), drag edges to trim, I/O, frame step, zoom, **undo/redo** (Ctrl+Z / Ctrl+Y), **markers** (M, `[` and `]` to jump), **J/K/L** scrub and play (L again = 2x, 4x, 8x). **Layers**: text, pictures/stickers (any PNG) and GIFs with start/end times. Per-track volume, mute and ms offset. **Projects** (`.cclips`, Ctrl+S / Ctrl+O) with autosave backups every minute. Exports run in the Queue. |
 | Compressor | Drop files in, pick a preset (Balanced, High quality, Small file HEVC, Share under 8/10/25/50 MB) or go custom: target file size, constant quality or target bitrate. H.264, HEVC, AV1 or VP9, software or GPU encoder, MP4/MKV/WebM, audio mixed, kept as tracks or removed. |
+| Convert | GIF maker (range, width, fps, speed, caption, boomerang, size limit) and Video to MP3 / M4A / WAV, for your clips and any other video. |
 | Queue | Every export and compression. Limits on how many run at once (Settings > Performance), cancel, show in folder, history. Heavy jobs wait while you are recording. |
 | Share | Uploads to a free host and copies a link anyone can open in a browser. Mixes audio and shrinks to the host's limit first. |
 | Overlays | Keyboard, mouse and controller overlays for your clips, with a live preview, input history and combos. |
@@ -166,4 +192,4 @@ Settings, logs, thumbnails: `%APPDATA%\cclips`. Clips: `Videos\cclips` unless ch
 
 ## Publishing updates automatically (GitHub Actions)
 Push a tag and GitHub builds the installer and makes the release:
-`git tag v1.5.0` then `git push origin v1.5.0`. The workflow is in `.github/workflows/release.yml`.
+`git tag v1.6.0` then `git push origin v1.6.0`. The workflow is in `.github/workflows/release.yml`.

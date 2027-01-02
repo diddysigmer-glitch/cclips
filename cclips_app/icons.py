@@ -8,6 +8,14 @@ from PySide6.QtGui import QIcon, QPainter, QPixmap
 from PySide6.QtSvg import QSvgRenderer
 
 P = {
+    "convert": '<path d="M4 9h13m0 0l-3.500-3.500M17 9l-3.500 3.500M20 15H7m0 0l3.500-3.500M7 15l3.500 3.500"/>',
+    "gif": '<rect x="3" y="5" width="18" height="14" rx="3"/><path d="M9.500 10.200A2 2 0 1 0 9.800 13v-1H8.600M12.300 9.800v4.400M15 14.200V9.800h2.400M15 12h2"/>',
+    "music": '<path d="M9 17.500V6l10-2v11.500"/><circle cx="6.500" cy="17.500" r="2.500"/><circle cx="16.500" cy="15.500" r="2.500"/>',
+    "undo": '<path d="M8.500 5L4.500 9l4 4M5 9h9a5 5 0 0 1 0 10h-3"/>', "redo": '<path d="M15.500 5l4 4-4 4M19 9h-9a5 5 0 0 0 0 10h3"/>',
+    "pause": '<path d="M8.500 5.500v13M15.500 5.500v13" stroke-width="3"/>', "prev": '<path d="M14.500 6L8.500 12l6 6"/>', "next": '<path d="M9.500 6l6 6-6 6"/>',
+    "marker": '<path d="M7 4h10v16l-5-4-5 4z"/>', "tin": '<path d="M6 5v14M20 12H10m0 0l3.500-3.500M10 12l3.500 3.500"/>', "tout": '<path d="M18 5v14M4 12h10m0 0l-3.500-3.500M14 12l-3.500 3.500"/>',
+    "reset": '<path d="M4.500 12a7.500 7.500 0 1 0 2.300-5.400M4.500 3.500v4h4"/>', "vol": '<path d="M5 9.500v5h3l4.500 4v-13L8 9.500zM16 9a4.200 4.200 0 0 1 0 6"/>',
+    "zoom": '<circle cx="10.500" cy="10.500" r="6"/><path d="M15 15l5 5M8 10.500h5M10.500 8v5"/>', "text": '<path d="M5 7V5h14v2M12 5v14M9 19h6"/>', "help": '<circle cx="12" cy="12" r="8.500"/><path d="M9.700 9.500a2.400 2.400 0 1 1 3.500 2.100c-.800.400-1.200.900-1.200 1.900M12 16.300v.200"/>',
     "home": '<path d="M4 11l8-7 8 7v8a1 1 0 0 1-1 1h-4v-6H9v6H5a1 1 0 0 1-1-1z"/>',
     "clips": '<rect x="3" y="5" width="18" height="14" rx="2.5"/><path d="M10 9.2v5.6l4.8-2.8z"/>',
     "editor": '<circle cx="6" cy="6.5" r="2.6"/><circle cx="6" cy="17.5" r="2.6"/><path d="M8.2 8l12 9.5M8.2 16l12-9.5"/>',

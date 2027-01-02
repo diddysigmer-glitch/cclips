@@ -7,7 +7,7 @@ import time
 
 from PySide6.QtCore import (QEasingCurve, QEvent, QObject, QPointF, QPropertyAnimation, QRect, QRectF, QSize, Qt, QThread,
                             QTimer, QVariantAnimation, Signal)
-from PySide6.QtGui import QColor, QFontMetrics, QPainter, QPainterPath, QPen, QPixmap, QPolygonF
+from PySide6.QtGui import QColor, QFontMetrics, QIcon, QPainter, QPainterPath, QPen, QPixmap, QPolygonF
 from PySide6.QtWidgets import (QAbstractItemView, QAbstractScrollArea, QApplication, QButtonGroup, QCheckBox, QComboBox, QFrame,
                                QGraphicsOpacityEffect, QHBoxLayout, QLabel, QPushButton, QScrollArea, QSizePolicy,
                                QSlider, QToolButton, QVBoxLayout, QWidget)
@@ -52,6 +52,7 @@ class Ctx(QObject):
     watchClip = Signal(str)
     releaseFiles = Signal(list)       # about to delete/replace these files: stop using them
     shareClip = Signal(str)
+    convert = Signal(str, list)       # "gif" | "mp3", files
     clipSaved = Signal(str)
     overlayChanged = Signal(bool)
     action = Signal(str)              # home tiles / shortcuts -> main window
@@ -108,6 +109,34 @@ class Ctx(QObject):
 
 
 # --------------------------------------------------------------------------- helpers
+class IconButton(QPushButton):
+    """A small button with an icon that follows the theme. The name shows as a tooltip, and next to the icon if `label` is given."""
+
+    def __init__(self, icon: str, tip: str, cb=None, label: str = "", kind: str = "tool", size: int = 18):
+        super().__init__(label)
+        self.icon_name, self._kind, self._px = icon, kind, size
+        self.setProperty("kind", kind)
+        self.setToolTip(tip)
+        self.setIconSize(QSize(size, size))
+        self.setCursor(Qt.PointingHandCursor)
+        self.setFocusPolicy(Qt.NoFocus)                 # so keyboard shortcuts keep going to the timeline
+        cb and self.clicked.connect(lambda *_: cb())
+        self.retheme()
+
+    def set_icon(self, name: str):
+        if name != self.icon_name:
+            self.icon_name = name
+            self.retheme()
+
+    def retheme(self):
+        t = theme.current
+        if t:
+            col = t["on_accent"] if self._kind in ("round", "primary") else t["bad"] if self._kind == "tool_bad" else t["text"]
+            ic = icons.icon(self.icon_name, col, size=self._px)
+            ic.addPixmap(icons.pixmap(self.icon_name, t["faint"], self._px), QIcon.Disabled)
+            self.setIcon(ic)
+
+
 def button(text, kind=None, cb=None, tip=None) -> QPushButton:
     b = QPushButton(text)
     b.setMinimumWidth(b.fontMetrics().horizontalAdvance(text) + 42)     # never shrink below the label
@@ -121,7 +150,7 @@ def button(text, kind=None, cb=None, tip=None) -> QPushButton:
     return b
 
 
-def rounded(pm: QPixmap, w: int, h: int, r: int = 12, badge: str = "", tag: str = "") -> QPixmap:
+def rounded(pm: QPixmap, w: int, h: int, r: int = 12, badge: str = "", tag: str = "", size: str = "") -> QPixmap:
     """Picture cropped to fill w x h with round corners, plus an optional length badge (bottom right) and tag (top left)."""
     k = 2
     out = QPixmap(w * k, h * k)
@@ -143,10 +172,10 @@ def rounded(pm: QPixmap, w: int, h: int, r: int = 12, badge: str = "", tag: str 
     f.setPixelSize(11)
     f.setBold(True)
     p.setFont(f)
-    for text, right, col in ((badge, True, QColor(0, 0, 0, 185)), (tag, False, QColor("#e5283c"))):
+    for text, right, top, col in ((badge, True, False, QColor(0, 0, 0, 185)), (size, False, False, QColor(0, 0, 0, 185)), (tag, False, True, QColor("#e5283c"))):
         if text:
             bw = p.fontMetrics().horizontalAdvance(text) + 12
-            b = QRectF(w - bw - 7, h - 26, bw, 19) if right else QRectF(7, 7, bw, 19)
+            b = QRectF(w - bw - 7 if right else 7, 7 if top else h - 26, bw, 19)
             p.setPen(Qt.NoPen)
             p.setBrush(col)
             p.drawRoundedRect(b, 6, 6)

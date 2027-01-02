@@ -23,6 +23,7 @@ from .overlay import wanted_keys
 from .recorder import PENDING
 from .page_clips import ClipsPage
 from .page_compress import CompressPage
+from .page_convert import ConvertPage
 from .page_editor import EditorPage
 from .page_viewer import ViewerPage
 from .page_errors import ErrorsPage
@@ -33,7 +34,7 @@ from .page_settings import SettingsPage
 from .page_share import SharePage
 from .recorder import SESSION_ONLY, RecorderError, ReplayBuffer, recover_sessions
 from . import screenshot
-from .ui_common import Ctx, RefreshButton, Toast, button, fade_in, rounded
+from .ui_common import Ctx, IconButton, RefreshButton, Toast, button, fade_in, rounded
 
 
 def make_icon(accent: str) -> QIcon:
@@ -74,7 +75,7 @@ RESTART = ("capture_source", "display_index", "window_title", "fps", "capture", 
            "segment_len", "buffer_dir", "desktop_vol", "mic_vol", "max_height", "draw_mouse", "desktop_audio", "mic_audio", "audio_kbps",
            "mix_track", "prefer_gpu", "recorder_prio")
 
-NAV = [("home", "Home"), ("clips", "Clips"), ("editor", "Editor"), ("compress", "Compressor"), ("queue", "Queue"),
+NAV = [("home", "Home"), ("clips", "Clips"), ("editor", "Editor"), ("compress", "Compressor"), ("convert", "Convert"), ("queue", "Queue"),
        ("share", "Share"), ("overlay", "Overlays"), ("errors", "Errors"), ("settings", "Settings")]
 
 
@@ -85,7 +86,7 @@ class MainWindow(QMainWindow):
         ctx = self.ctx
         self.setWindowTitle("cclips")
         self.resize(1320, 820)
-        self.setMinimumSize(1040, 680)
+        self.setMinimumSize(1100, 740)
         self.update_info = None
         self.really_quit = False
         self.last_died_fix = 0.0
@@ -125,7 +126,7 @@ class MainWindow(QMainWindow):
         self.navw = nav
         nl = QVBoxLayout(nav)
         nl.setContentsMargins(16, 18, 16, 16)
-        nl.setSpacing(4)
+        nl.setSpacing(3)
         brand_row = QHBoxLayout()
         logo = QLabel()
         art = core.asset("cclips.png")
@@ -174,7 +175,14 @@ class MainWindow(QMainWindow):
         nl.addWidget(st)
         self.ver = QLabel(f"v{core.VERSION}")
         self.ver.setProperty("muted", True)
-        nl.addWidget(self.ver)
+        foot = QHBoxLayout()
+        foot.setContentsMargins(4, 4, 4, 0)
+        self.made_by = QLabel("ccrepz made this")
+        self.made_by.setObjectName("madeby")
+        foot.addWidget(self.made_by)
+        foot.addStretch(1)
+        foot.addWidget(self.ver)
+        nl.addLayout(foot)
         h.addWidget(nav)
 
         # ---------------- main column
@@ -204,7 +212,7 @@ class MainWindow(QMainWindow):
         h.addLayout(col, 1)
 
         # ---------------- pages
-        self.pages = dict(home=HomePage(ctx), clips=ClipsPage(ctx), editor=EditorPage(ctx), compress=CompressPage(ctx),
+        self.pages = dict(home=HomePage(ctx), clips=ClipsPage(ctx), editor=EditorPage(ctx), compress=CompressPage(ctx), convert=ConvertPage(ctx),
                           queue=QueuePage(ctx), share=SharePage(ctx), overlay=OverlayPage(ctx), errors=ErrorsPage(ctx),
                           settings=SettingsPage(ctx), viewer=ViewerPage(ctx))
         for k in self.pages:
@@ -234,6 +242,7 @@ class MainWindow(QMainWindow):
         ctx.watchClip.connect(self.watch_clip)
         ctx.releaseFiles.connect(self.release_files)
         ctx.shareClip.connect(self.open_in_share)
+        ctx.convert.connect(self.open_convert)
         ctx.gotoPage.connect(self._pseudo)
         ctx.action.connect(self._action)
         ctx.openProject.connect(self.open_project)
@@ -442,6 +451,7 @@ class MainWindow(QMainWindow):
     def release_files(self, paths: list):
         self.pages["viewer"].release(paths)
         self.pages["editor"].release(paths)
+        self.pages["convert"].release(paths)
         if self.stack.currentWidget() is self.pages["viewer"] and not self.pages["viewer"].path:
             self.goto("clips")
 
@@ -457,6 +467,15 @@ class MainWindow(QMainWindow):
             return
         self.goto("editor")
         self.pages["editor"].load(path)
+
+    def open_convert(self, kind: str, paths: list):
+        if not self.ctx.tools:
+            self.ask_ffmpeg()
+            return
+        self.goto("convert")
+        pg = self.pages["convert"]
+        pg.open_tab(kind)
+        pg.gif.load(paths[0]) if kind == "gif" else pg.sound.add(paths)
 
     def open_in_share(self, path: str):
         self.goto("share")
@@ -482,6 +501,8 @@ class MainWindow(QMainWindow):
         for key, b in self.nav_btns.items():
             b.setIcon(icons.icon(key, t["muted"], t["accent"]))
         self.pages["home"].retheme()
+        for b in self.findChildren(IconButton):
+            b.retheme()
         self.upd_lbl.setStyleSheet(f"color:{theme.GOOD}; font-weight:700;")
         self.pages["editor"].tl.update()
         self.refresh_btn.update()

@@ -148,7 +148,7 @@ class JobQueue(QObject):
     def _done(self, j: QJob, res):
         j.status, j.progress, j.ended, j.task = "done", 1.0, time.time(), None
         if isinstance(res, dict) and "size" in res:
-            j.message = core.fmt_size(res["size"]) + ("" if res.get("met_target", True) else "  (slightly over the target)")
+            j.message = core.fmt_mb(res["size"]) + ("" if res.get("met_target", True) else "  (slightly over the target)")
         self._finish(j)
         if j.on_done:
             try:

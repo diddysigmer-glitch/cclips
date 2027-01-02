@@ -139,6 +139,8 @@ class ClipsPage(QWidget):
             button("Show in folder", None, self.reveal, "Open the folder with the file selected"),
             button("Copy clip", None, self.copy_clip, "Copies the video file itself. Paste it into Explorer, Discord, WhatsApp..."),
             button("Copy path", None, self.copy_path),
+            button("GIF", None, self.gif, "Make a GIF from this clip"),
+            button("MP3", None, self.mp3, "Save the sound as an MP3"),
             button("Share link", None, self.share, "Upload and get a link anyone can open in a browser"),
             button("Delete", "danger", self.delete),
         ]
@@ -164,7 +166,7 @@ class ClipsPage(QWidget):
             li = QListWidgetItem(self._label(it, None))
             li.setData(Qt.UserRole, it["path"])
             li.setData(Qt.UserRole + 1, it["kind"])
-            li.setIcon(self._placeholder())
+            li.setIcon(QIcon(rounded(QPixmap(), 256, 144, 12, size=core.fmt_mb(it["size"]))))
             li.setSizeHint(QSize(274, 204))
             self.list.addItem(li)
             self.items[it["path"]] = (li, it)
@@ -202,12 +204,12 @@ class ClipsPage(QWidget):
         if m.get("thumb"):
             pm = QPixmap(m["thumb"])
             if not pm.isNull():
-                li.setIcon(QIcon(rounded(pm, 256, 144, 12, core.fmt_time(m["duration"]) if m.get("duration") else "", "REC" if it["kind"] == "rec" else "")))
+                li.setIcon(QIcon(rounded(pm, 256, 144, 12, core.fmt_time(m["duration"]) if m.get("duration") else "", "REC" if it["kind"] == "rec" else "", core.fmt_mb(it["size"]))))
         li.setText(self._label(it, m))
 
     def _label(self, it, m) -> str:
         name = Path(it["path"]).stem
-        bits = [core.fmt_size(it["size"])]
+        bits = [core.fmt_mb(it["size"])]
         bits.append(time.strftime("%b %d %H:%M", time.localtime(it["mtime"])))
         flag = "!  " if any(i.path == it["path"] and i.severity != "info" for i in self.ctx.issues) else ""
         return f"{flag}{name}\n" + " \u00b7 ".join(bits)
@@ -243,7 +245,8 @@ class ClipsPage(QWidget):
             b.setEnabled(bool(p))
         self.btns[-1].setEnabled(bool(ps))            # Delete works on one or many
         self.btns[-1].setText(f"Delete {len(ps)} clips" if len(ps) > 1 else "Delete")
-        self.btns[2].setEnabled(bool(ps))             # Copy clip works on many too
+        self.btns[2].setEnabled(bool(ps))             # Copy clip and MP3 work on many too
+        self.btns[5].setEnabled(bool(ps))
         if len(ps) > 1:
             total = 0
             for x in ps:
@@ -252,13 +255,13 @@ class ClipsPage(QWidget):
                 except OSError:
                     pass
             self.lbl.setText(f"{len(ps)} clips selected")
-            self.detail.setText(f"{core.fmt_size(total)} in total. Press Delete or the red button to remove them from your folder (Recycle Bin).")
+            self.detail.setText(f"{core.fmt_mb(total)} in total. Press Delete or the red button to remove them from your folder (Recycle Bin).")
             return
         if not p:
             self.lbl.setText("Select a clip")
             self.detail.setText("Click a clip to select it, Ctrl/Shift-click to pick several. Double-click to watch it.")
             return
-        self.lbl.setText(Path(p).name)
+        self.lbl.setText(Path(p).name + f"   \u00b7   {core.fmt_mb(os.path.getsize(p))}" if os.path.exists(p) else Path(p).name)
         m = self.meta.get(p, {})
         issues = [i for i in self.ctx.issues if i.path == p and i.severity != "info"]
         parts = [p]
@@ -299,6 +302,14 @@ class ClipsPage(QWidget):
         p = self.cur()
         p and self.ctx.shareClip.emit(p)
 
+    def gif(self):
+        p = self.cur()
+        p and self.ctx.convert.emit("gif", [p])
+
+    def mp3(self):
+        ps = self.sel_paths()
+        ps and self.ctx.convert.emit("mp3", ps)
+
     def delete(self):
         ps = [p for p in self.sel_paths() if os.path.exists(p)]
         if not ps:
@@ -329,10 +340,11 @@ class ClipsPage(QWidget):
             return
         m = QMenu(self)
         for text, fn in (("Edit", self.edit), ("Show in folder", self.reveal), ("Copy clip", self.copy_clip),
-                         ("Copy path", self.copy_path), ("Share link", self.share), ("Delete", self.delete)):
+                         ("Copy path", self.copy_path), ("Make a GIF", self.gif), ("Save as MP3", self.mp3), ("Share link", self.share), ("Delete", self.delete)):
             m.addAction(text, fn)
         if len(self.sel_paths()) > 1:
             m.clear()
             m.addAction("Copy clips", self.copy_clip)
+            m.addAction("Save as MP3", self.mp3)
             m.addAction(f"Delete {len(self.sel_paths())} clips", self.delete)
         m.exec(self.list.mapToGlobal(pos))

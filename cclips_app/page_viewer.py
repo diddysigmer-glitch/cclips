@@ -10,7 +10,7 @@ from PySide6.QtMultimediaWidgets import QVideoWidget
 from PySide6.QtWidgets import QHBoxLayout, QLabel, QVBoxLayout, QWidget
 
 from . import core
-from .ui_common import Ctx, Slider, button
+from .ui_common import Ctx, Slider, button, muted
 
 
 def _t(ms: int) -> str:
@@ -25,6 +25,18 @@ class ViewerPage(QWidget):
         lay = QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(10)
+        top = QHBoxLayout()
+        top.setContentsMargins(6, 2, 4, 0)
+        self.name = QLabel("")
+        self.name.setObjectName("h2")
+        self.size = muted("", wrap=False)
+        top.addWidget(self.name)
+        top.addSpacing(10)
+        top.addWidget(self.size)
+        top.addStretch(1)
+        self.back = button("\u2190  Back", None, self.close_viewer, "Back to your clips (Esc)")
+        top.addWidget(self.back)            # top right
+        lay.addLayout(top)
         self.video = QVideoWidget()
         self.video.setStyleSheet("background:#000;")
         self.video.setCursor(Qt.PointingHandCursor)
@@ -39,7 +51,6 @@ class ViewerPage(QWidget):
         bar = QHBoxLayout()
         bar.setContentsMargins(4, 0, 4, 2)
         bar.setSpacing(10)
-        self.back = button("\u2190  Back", None, self.close_viewer, "Back to your clips (Esc)")
         self.play = button("Pause", "primary", self.toggle, "Play / pause (Space)")
         self.play.setMinimumWidth(84)
         self.pos = Slider(Qt.Horizontal)
@@ -55,8 +66,7 @@ class ViewerPage(QWidget):
         self.audio.setVolume(0.8)
         self.edit = button("Edit", "primary", self.to_editor, "Open this clip in the editor (E)")
         self.edit.setMinimumWidth(96)
-        for w in (self.back, self.play):
-            bar.addWidget(w)
+        bar.addWidget(self.play)
         bar.addWidget(self.pos, 1)
         bar.addWidget(self.time)
         bar.addWidget(QLabel("Vol"))
@@ -72,6 +82,9 @@ class ViewerPage(QWidget):
 
     def show_clip(self, path: str):
         self.path = path
+        f = Path(path)
+        self.name.setText(self.name.fontMetrics().elidedText(f.stem, Qt.ElideMiddle, 620))
+        self.size.setText(core.fmt_mb(f.stat().st_size) if f.exists() else "")
         self.player.setSource(QUrl.fromLocalFile(str(Path(path))))
         self.player.play()
         self.setFocus()

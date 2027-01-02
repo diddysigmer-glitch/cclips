@@ -367,5 +367,76 @@ if not core.IS_WIN:
     pr_.set(act); pr_.set(act); time.sleep(2.5); ok_s = pr_.status; pr_.stop()
     check("Discord gets the status once, and it is cleared at the end", got[0] == (0, {"v": 1, "client_id": "123456789"}) and [g[1]["args"]["activity"] for g in got[1:]] == [act, None] and ok_s == "Connected", ok_s)
 
+# ---------------------------------------------------------------- v1.6: GIF maker, MP3, faster links
+from cclips_app import convert  # noqa: E402
+big = Path(home) / "big clip, 50% off.mp4"
+core.run([tools.ffmpeg, "-y", "-v", "error", "-f", "lavfi", "-i", "testsrc2=size=1280x720:rate=60:duration=6,noise=alls=14:allf=t", "-f", "lavfi", "-i", "sine=440:duration=6", "-f", "lavfi", "-i", "sine=1500:duration=6",
+          "-map", "0:v", "-map", "1:a", "-map", "2:a", "-c:v", "libx264", "-preset", "veryfast", "-crf", "16", "-pix_fmt", "yuv420p", "-c:a", "aac",
+          "-metadata:s:a:0", "title=Desktop", "-metadata:s:a:0", "handler_name=Desktop", "-metadata:s:a:1", "title=Mic", "-metadata:s:a:1", "handler_name=Mic", str(big)])
+g_ = convert.make_gif(tools, convert.Gif(str(big), home + "/a.gif", 1.0, 2.0, 320, 15, caption="it's 100%: \\ wow"))
+im_ = _I.open(home + "/a.gif"); n_ = im_.n_frames
+check("GIF: size, frames and length", im_.size == (320, 180) and 28 <= n_ <= 32 and g_["met_target"], (im_.size, n_, core.fmt_mb(g_["size"])))
+convert.make_gif(tools, convert.Gif(str(big), home + "/b.gif", 1.0, 2.0, 200, 10, speed=2.0, boomerang=True, smooth=False))
+check("GIF: double speed and boomerang", 18 <= _I.open(home + "/b.gif").n_frames <= 22, _I.open(home + "/b.gif").n_frames)
+g_ = convert.make_gif(tools, convert.Gif(str(big), home + "/c.gif", 0, 6.0, 800, 25, max_mb=3))
+check("GIF: shrinks until it fits the limit", g_["met_target"] and 0.8 < g_["size"] / 1048576 <= 3, g_)
+try:
+    convert.make_gif(tools, convert.Gif(str(big), home + "/d.gif"), cancel=type("C", (), {"is_set": lambda s: True})()); check("GIF: cancel", False)
+except export.Cancelled:
+    check("GIF: cancel leaves nothing behind", not Path(home, "d.gif").exists())
+
+
+def snd(path):
+    r = core.run([tools.ffprobe, "-v", "error", "-show_entries", "stream=codec_name,codec_type:format=duration,bit_rate", "-of", "csv=p=0", str(path)]).stdout.split()
+    return r[0].split(",")[0], float(r[-1].split(",")[0]), len(r) - 1
+
+
+def tone(path, hz):
+    """How loud one frequency is (dB)."""
+    r = core.run([tools.ffmpeg, "-hide_banner", "-i", str(path), "-af", f"bandpass=f={hz}:width_type=h:w=40,volumedetect", "-f", "null", "-"]).stderr
+    return float(r.split("mean_volume:")[1].split("dB")[0])
+
+
+r_ = convert.to_sound(tools, str(big), home + "/s.mp3", "mp3", 320)
+check("MP3 with both sounds mixed", snd(home + "/s.mp3") == ("mp3", snd(home + "/s.mp3")[1], 1) and abs(snd(home + "/s.mp3")[1] - 6) < 0.2 and tone(home + "/s.mp3", 440) > -45 and tone(home + "/s.mp3", 1500) > -45, r_)
+r_ = convert.to_sound(tools, str(big), home + "/m.mp3", "mp3", 128, "Mic")
+check("MP3 of the microphone only", len(r_["outs"]) == 1 and "(Mic)" in r_["outs"][0] and tone(r_["outs"][0], 1500) > tone(r_["outs"][0], 440) + 20, r_["outs"])
+r_ = convert.to_sound(tools, str(big), home + "/e.m4a", "m4a", 128, "each", even=True)
+check("every track as its own file", [snd(x)[0] for x in r_["outs"]] == ["aac", "aac"], r_["outs"])
+other = Path(home) / "phone video.mov"
+core.run([tools.ffmpeg, "-y", "-v", "error", "-f", "lavfi", "-i", "sine=300:duration=2", "-f", "lavfi", "-i", "color=red:size=320x240:duration=2", "-c:a", "aac", str(other)])
+convert.to_sound(tools, str(other), home + "/o.wav", "wav", which="Mic")
+check("works on videos that are not from cclips", snd(home + "/o.wav")[0] == "pcm_s16le" and abs(snd(home + "/o.wav")[1] - 2) < 0.1)
+mute = Path(home) / "mute.mp4"
+core.run([tools.ffmpeg, "-y", "-v", "error", "-i", str(big), "-an", "-t", "1", "-c", "copy", str(mute)])
+try:
+    convert.to_sound(tools, str(mute), home + "/x.mp3"); check("no sound in the video", False)
+except RuntimeError as e:
+    check("a video without sound is explained", "no sound" in str(e) and not Path(home, "x.mp3").exists())
+check("sizes read in MB", [core.fmt_mb(x) for x in (300_000, 5_976_883, 160_000_000, 1_500_000_000)] == ["0.3 MB", "5.7 MB", "153 MB", "1.40 GB"])
+
+i_ = core.probe(tools, big); lim = 1000 << 20
+slow, quick = share.fast_plan(i_, lim, 1e6, True), share.fast_plan(i_, lim, 200e6, True)
+check("fast links: smaller copy on a slow line, straight upload on a fast one", slow["go"] and not quick["go"], f"{slow['direct']:.0f} s becomes {slow['via']:.0f} s")
+p_, tmp_, note_ = share.prepare(tools, big, "Litterbox (temporary)", fast=True, speed=1e6); j_ = core.probe(tools, p_)
+check("the small copy is whole and plays everywhere", tmp_ and j_["size"] < i_["size"] * 0.5 and j_["n_audio"] == 1 and j_["vcodec"] == "h264" and abs(j_["duration"] - 6) < 0.2, note_)
+import http.client as _h, http.server as _hs  # noqa: E401,E402
+seen_ = {}
+
+
+class _Up(_hs.BaseHTTPRequestHandler):
+    def do_POST(self):
+        b_ = self.rfile.read(int(self.headers["Content-Length"])); seen_["body"] = b_
+        self.send_response(200); self.end_headers(); self.wfile.write(b"https://litter.example/abc.mp4")
+
+    def log_message(self, *a):
+        pass
+
+
+sv_ = _hs.HTTPServer(("127.0.0.1", 0), _Up); threading.Thread(target=sv_.serve_forever, daemon=True).start()
+real_c, _h.HTTPSConnection = _h.HTTPSConnection, lambda host, timeout: _h.HTTPConnection("127.0.0.1", sv_.server_port, timeout=timeout)
+st_ = {}; url_ = share.upload(p_, "Litterbox (temporary)", "1h", stats=st_); _h.HTTPSConnection = real_c
+check("upload arrives complete and the speed is measured", url_.endswith("abc.mp4") and Path(p_).read_bytes() in seen_["body"] and st_["speed"] > 0, f"{st_['speed'] / 1e6:.0f} MB/s")
+
 print("\nALL PASSED" if ok_all else "\nSOME FAILED")
 sys.exit(0 if ok_all else 1)

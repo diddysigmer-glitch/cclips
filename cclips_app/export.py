@@ -244,7 +244,7 @@ def layer_graph(job: Job, plan: dict, layers: list, tmpdir: str):
             font = _font_path()
             box = f"borderw={max(1, size // 14)}:bordercolor=black@0.85:" if l.outline else ""
             out.append(f"[{cur}]drawtext={'fontfile=' + chr(39) + font + chr(39) + ':' if font else ''}"
-                       f"textfile='{_q(tf)}':reload=0:fontsize={size}:fontcolor=0x{l.color.lstrip('#')}:{box}"
+                       f"textfile='{_q(tf)}':expansion=none:reload=0:fontsize={size}:fontcolor=0x{l.color.lstrip('#')}:{box}"
                        f"x={W}*{l.x:.4f}-text_w/2:y={H}*{l.y:.4f}-text_h/2:{en}[{nxt}]")
         else:
             w = max(8, int(W * l.size) // 2 * 2)

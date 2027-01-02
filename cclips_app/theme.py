@@ -113,9 +113,21 @@ QPushButton[kind="glass"]:hover { background: rgba(255,255,255,0.18); }
 QPushButton[kind="glass"]:disabled { color: rgba(255,255,255,0.35); background: rgba(255,255,255,0.05); }
 QPushButton[kind="hero"] { background: $accent; color: $on_accent; padding: 11px 20px; font-size: 14px; }
 QPushButton[kind="hero"]:hover { background: $accent_hover; }
-QPushButton[kind="nav"] { text-align: left; padding: 10px 12px; border: none; border-radius: 12px; background: transparent; font-size: 14px; font-weight: 500; color: $muted; }
+QPushButton[kind="nav"] { text-align: left; padding: 9px 12px; border: none; border-radius: 12px; background: transparent; font-size: 14px; font-weight: 500; color: $muted; }
 QPushButton[kind="nav"]:hover { background: $panel2; color: $text; }
 QPushButton[kind="nav"]:checked { background: $accent_soft; color: $text; font-weight: 700; }
+QPushButton[kind="tool"], QPushButton[kind="tool_bad"] { background: transparent; border: none; border-radius: 9px; padding: 7px 9px; font-weight: 600; }
+QPushButton[kind="tool"]:hover { background: $raise; }
+QPushButton[kind="tool_bad"] { color: $bad; }
+QPushButton[kind="tool_bad"]:hover { background: $bad_dim; }
+QPushButton[kind="tool"]:disabled, QPushButton[kind="tool_bad"]:disabled { color: $faint; background: transparent; }
+QPushButton[kind="tool"]::menu-indicator { image: none; width: 0; }
+QPushButton[kind="round"] { background: $accent; border: none; border-radius: 21px; padding: 0; min-width: 42px; max-width: 42px; min-height: 42px; max-height: 42px; }
+QPushButton[kind="round"]:hover { background: $accent_hover; }
+QPushButton[kind="round"]:disabled { background: $accent_dim; }
+QLabel#madeby { color: $accent; font-weight: 700; }
+QFrame#toolbar { background: $panel; border: none; border-radius: 16px; }
+QFrame#sep { background: $border; border: none; max-width: 1px; min-width: 1px; }
 QPushButton[kind="chip"] { padding: 5px 11px; border-radius: 13px; }
 QPushButton[kind="chip"]:checked { background: $accent; color: $on_accent; }
 QFrame#seg { background: $panel2; border: none; border-radius: 12px; }

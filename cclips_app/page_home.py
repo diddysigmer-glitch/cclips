@@ -98,7 +98,7 @@ class Hero(QFrame):
 class ClipCard(QFrame):
     def __init__(self, ctx: Ctx, item: dict):
         super().__init__()
-        self.ctx, self.path = ctx, item["path"]
+        self.ctx, self.path, self.size_txt = ctx, item["path"], core.fmt_mb(item["size"])
         self.setObjectName("tile")
         self.setCursor(Qt.PointingHandCursor)
         self.setFixedWidth(210)
@@ -107,7 +107,7 @@ class ClipCard(QFrame):
         lay.setSpacing(4)
         self.thumb = QLabel()
         self.thumb.setFixedSize(194, 109)
-        self.thumb.setPixmap(rounded(QPixmap(), 194, 109, 10))
+        self.thumb.setPixmap(rounded(QPixmap(), 194, 109, 10, size=self.size_txt))
         lay.addWidget(self.thumb)
         name = QLabel()
         name.setStyleSheet("font-weight:600;")
@@ -120,12 +120,12 @@ class ClipCard(QFrame):
         import time
         ago = max(0, time.time() - item["mtime"])
         when = f"{int(ago // 60)} min ago" if ago < 3600 else f"{int(ago // 3600)} h ago" if ago < 86400 else f"{int(ago // 86400)} d ago"
-        lay.addWidget(muted(f"{when}  \u00b7  {core.fmt_size(item['size'])}"))
+        lay.addWidget(muted(f"{when}  \u00b7  {core.fmt_mb(item['size'])}"))
 
     def set_thumb(self, path: str, dur: float = 0):
         pm = QPixmap(path)
         if not pm.isNull():
-            self.thumb.setPixmap(rounded(pm, 194, 109, 10, core.fmt_time(dur) if dur else ""))
+            self.thumb.setPixmap(rounded(pm, 194, 109, 10, core.fmt_time(dur) if dur else "", size=self.size_txt))
 
     def mouseReleaseEvent(self, e):
         if e.button() == Qt.LeftButton:
@@ -154,6 +154,7 @@ class HomePage(QWidget):
         self.tiles = [Tile("Screenshot", "Whole screen or an area", lambda: act("screenshot"), "camera"),
                       Tile("New edit", "Trim, split, add text", lambda: act("new_edit"), "editor"),
                       Tile("Compress", "Hit an exact file size", lambda: act("compress"), "compress"),
+                      Tile("Make a GIF", "From a clip or any video", lambda: ctx.gotoPage.emit("convert"), "gif"),
                       Tile("Open project", "Pick up where you left off", lambda: act("open_project"), "project"),
                       Tile("Clips folder", "See your saved files", lambda: act("open_folder"), "folder")]
         g = QGridLayout()
@@ -223,7 +224,7 @@ class HomePage(QWidget):
     def _clear(self, lay):
         while lay.count():
             w = lay.takeAt(0).widget()
-            w and w.deleteLater()
+            w and (w.hide(), w.deleteLater())
 
     def refresh(self):
         s = self.ctx.settings
@@ -232,6 +233,7 @@ class HomePage(QWidget):
             w = self.clips_row.itemAt(i).widget()
             if isinstance(w, ClipCard):
                 self.clips_row.takeAt(i)
+                w.hide()
                 w.deleteLater()
         self.clips_empty.setVisible(not items)
         self._cards = {}

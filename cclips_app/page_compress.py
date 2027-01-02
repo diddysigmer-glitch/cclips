@@ -5,15 +5,13 @@ from pathlib import Path
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (QComboBox, QFileDialog, QGridLayout, QHBoxLayout, QLabel,
-                               QLineEdit, QListWidget, QListWidgetItem, QVBoxLayout,
-                               QWidget)
+                               QLineEdit, QVBoxLayout, QWidget)
 
 from . import core
+from .clip_picker import ClipPicker
 from .export import CONTAINER_EXT, DEFAULT_CRF, ENCODERS, Job, Track, encoder_choices, encoder_works, run_export
 from .page_editor import BitrateGuide
 from .ui_common import Ctx, Seg, SliderField, SmoothScrollArea, Switch, button, card, fit_combo, muted, polish
-
-VIDEO_EXTS = (".mp4", ".mkv", ".mov", ".webm", ".avi", ".m4v", ".flv", ".ts", ".wmv")
 
 PRESETS = {
     "Balanced":         dict(rate="crf", crf=23, codec="h264", speed="medium", container="mp4", audio="mix"),
@@ -47,22 +45,14 @@ class CompressPage(QWidget):
         root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(16)
 
+        self.go = button("Compress", "primary", self.start)
         # ---------------- left: files
         left = QVBoxLayout()
-        left.addWidget(muted("Exact file sizes, constant quality or bitrate. Your originals are never touched: results are new files."))
-        row = QHBoxLayout()
-        row.addWidget(button("Add files...", None, self.add_files))
-        row.addWidget(button("From my clips...", None, self.add_from_clips))
-        row.addWidget(button("Remove", None, self.remove_sel))
-        row.addWidget(button("Clear", None, lambda: self.files.clear() or self._refresh_btn()))
-        row.addStretch(1)
-        left.addLayout(row)
-        self.files = QListWidget()
-        self.files.setSelectionMode(QListWidget.ExtendedSelection)
+        left.setSpacing(12)
+        left.addWidget(muted("Click the clips you want to make smaller. Your originals are never touched: results are new files."))
+        self.files = ClipPicker(ctx)
+        self.files.changed.connect(self._refresh_btn)
         left.addWidget(self.files, 1)
-        self.drop_hint = muted("Drop videos here, or use Add files. Several files share the same settings (batch).")
-        self.drop_hint.setAlignment(Qt.AlignCenter)
-        left.addWidget(self.drop_hint)
         root.addLayout(left, 1)
 
         # ---------------- right: settings
@@ -184,12 +174,14 @@ class CompressPage(QWidget):
         l.addWidget(self.strip)
         right.addWidget(c)
 
-        self.go = button("Compress", "primary", self.start)
-        right.addWidget(self.go)
         right.addStretch(1)
         scroll.setWidget(holder)
         polish(holder)
-        root.addWidget(scroll)
+        side = QVBoxLayout()
+        side.setSpacing(12)
+        side.addWidget(scroll, 1)
+        side.addWidget(self.go)
+        root.addLayout(side)
 
         self._restore()
         self._rate_changed()
@@ -198,29 +190,7 @@ class CompressPage(QWidget):
 
     # ------------------------------------------------------------------ files
     def add_paths(self, paths):
-        have = {self.files.item(i).data(Qt.UserRole) for i in range(self.files.count())}
-        for p in paths:
-            if p in have or not p.lower().endswith(VIDEO_EXTS):
-                continue
-            it = QListWidgetItem(f"{Path(p).name}\n{core.fmt_size(Path(p).stat().st_size)}  \u00b7  {Path(p).parent}")
-            it.setData(Qt.UserRole, p)
-            self.files.addItem(it)
-        self._refresh_btn()
-
-    def add_files(self):
-        ps, _ = QFileDialog.getOpenFileNames(self, "Choose videos", self.ctx.settings["output_dir"],
-                                             "Video (" + " ".join("*" + e for e in VIDEO_EXTS) + ")")
-        self.add_paths(ps)
-
-    def add_from_clips(self):
-        ps, _ = QFileDialog.getOpenFileNames(self, "Choose clips", self.ctx.settings["output_dir"],
-                                             "Video (" + " ".join("*" + e for e in core.CLIP_EXTS) + ")")
-        self.add_paths(ps)
-
-    def remove_sel(self):
-        for it in self.files.selectedItems():
-            self.files.takeItem(self.files.row(it))
-        self._refresh_btn()
+        self.files.add(paths)
 
     def dragEnterEvent(self, e):
         if e.mimeData().hasUrls():
@@ -231,9 +201,8 @@ class CompressPage(QWidget):
 
     def _refresh_btn(self):
         n = self.files.count()
-        self.go.setText(f"Compress {n} file{'s' if n != 1 else ''}" if n else "Compress")
+        self.go.setText(f"Compress {n} video{'s' if n != 1 else ''}" if n else "Pick a clip to compress")
         self.go.setEnabled(n > 0)
-        self.drop_hint.setVisible(n == 0)
 
     def _browse(self):
         d = QFileDialog.getExistingDirectory(self, "Output folder", self.out_dir.text() or self.ctx.settings["output_dir"])
@@ -436,9 +405,9 @@ class CompressPage(QWidget):
             return
         self.ctx.settings["compressor"] = st
         self.ctx.settings.save()
-        n = self.files.count()
-        for i in range(n):
-            src = self.files.item(i).data(Qt.UserRole)
+        picked = self.files.paths()
+        n = len(picked)
+        for src in picked:
             out = self.out_path(src, st)
             fn, title = self.make_job(src, str(out), st)
             self.ctx.jobs.submit(title, "compress", fn, True, str(out),

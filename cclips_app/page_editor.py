@@ -15,13 +15,13 @@ from PySide6.QtCore import Qt, QTimer, QUrl
 from PySide6.QtGui import QColor, QKeySequence, QPixmap, QShortcut
 from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer
 from PySide6.QtWidgets import (QColorDialog, QComboBox, QDialog, QFileDialog, QGridLayout,
-                               QHBoxLayout, QHeaderView, QLabel, QLineEdit, QListWidget, QMessageBox, QProgressBar,
-                               QApplication, QScrollBar, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
+                               QHBoxLayout, QHeaderView, QLabel, QFrame, QLineEdit, QListWidget, QMenu, QMessageBox, QProgressBar,
+                               QApplication, QScrollBar, QStackedWidget, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
 
 from . import core, theme
 from .export import Job, Layer, Track, make_plan, run_export
 from .preview import PreviewView
-from .ui_common import (Ctx, Seg, Slider, SliderField, SmoothScrollArea, Switch, Timeline, button, card, h2, muted,
+from .ui_common import (Ctx, IconButton, Seg, Slider, SliderField, SmoothScrollArea, Switch, Timeline, button, card, h2, muted,
                         polish)
 
 PROJECT_EXT = ".cclips"
@@ -102,105 +102,56 @@ class EditorPage(QWidget):
         self._last_t = 0.0
         self._rate_i = 0
 
-        root = QHBoxLayout(self)
+        root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
-        root.setSpacing(16)
+        root.setSpacing(12)
 
-        # ---------------- left: player + timeline
-        left = QVBoxLayout()
-        left.setSpacing(10)
+        # ---------------- top: what you are editing, and where it goes
+        head = QHBoxLayout()
+        head.setSpacing(4)
         self.title = QLabel("No clip loaded")
         self.title.setObjectName("h2")
         self.title.setMinimumWidth(60)
-        head = QHBoxLayout()
         head.addWidget(self.title, 1)
-        for text, tip, fn in (("Open clip", "Start a new edit from a video file", self.choose_clip),
-                              ("Open project", "Open a saved .cclips project (Ctrl+O)", self.open_project_dialog),
-                              ("Save project", "Save this edit so you can come back to it (Ctrl+S)", self.save_project)):
-            head.addWidget(button(text, None, fn, tip))
-        self.undo_btn = button("Undo", None, self.undo, "Ctrl+Z")
-        self.redo_btn = button("Redo", None, self.redo, "Ctrl+Y")
+        self.undo_btn = IconButton("undo", "Undo (Ctrl+Z)", self.undo)
+        self.redo_btn = IconButton("redo", "Redo (Ctrl+Y)", self.redo)
         head.addWidget(self.undo_btn)
         head.addWidget(self.redo_btn)
-        left.addLayout(head)
-        left.addWidget(self.view, 1)
+        head.addSpacing(8)
+        files = button("File", None)
+        m = QMenu(files)
+        m.addAction("Open a clip...", self.choose_clip)
+        m.addAction("Open a project...\tCtrl+O", self.open_project_dialog)
+        m.addSeparator()
+        m.addAction("Save project\tCtrl+S", self.save_project)
+        m.addAction("Save project as...", lambda: self.save_project(True))
+        files.setMenu(m)
+        head.addWidget(files)
+        head.addSpacing(4)
+        self.to_export = button("Export...", "primary", lambda: self.show_panel("export"), "Choose quality or size, then save the finished video")
+        head.addWidget(self.to_export)
+        root.addLayout(head)
 
-        tr = QHBoxLayout()
-        self.play = button("Play", "primary", self.toggle_play)
-        self.play.setFixedWidth(84)
-        tr.addWidget(self.play)
-        tr.addWidget(button("<", None, lambda: self.step(-1), "Back one frame (Left)"))
-        tr.addWidget(button(">", None, lambda: self.step(1), "Forward one frame (Right)"))
-        self.time_lbl = QLabel("0:00.0 / 0:00.0")
-        tr.addWidget(self.time_lbl)
-        tr.addStretch(1)
-        tr.addWidget(QLabel("Preview audio"))
-        self.prev_track = QComboBox()
-        self.prev_track.currentIndexChanged.connect(self._preview_track)
-        tr.addWidget(self.prev_track)
-        self.vol = Slider(Qt.Horizontal)
-        self.vol.setRange(0, 100)
-        self.vol.setValue(80)
-        self.vol.setFixedWidth(90)
-        self.vol.valueChanged.connect(lambda v: self.aout.setVolume(v / 100))
-        self.aout.setVolume(0.8)
-        tr.addWidget(self.vol)
-        left.addLayout(tr)
+        # ---------------- middle: picture on the left, one panel of options on the right
+        mid = QHBoxLayout()
+        mid.setSpacing(14)
+        mid.addWidget(self.view, 1)
+        side = QWidget()
+        sv = QVBoxLayout(side)
+        sv.setContentsMargins(0, 0, 0, 0)
+        sv.setSpacing(10)
+        self.tabs = Seg([("Audio", "audio"), ("Text and images", "layers"), ("Export", "export")], "audio")
+        self.tabs.changed.connect(self.show_panel)
+        sv.addWidget(self.tabs)
+        self.panels = QStackedWidget()
+        self._panel_of: dict = {}
+        sv.addWidget(self.panels, 1)
+        self._side = side
+        mid.addWidget(side)
+        root.addLayout(mid, 1)
 
-        self.tl = Timeline()
-        self.tl.seek.connect(self.seek_to)
-        self.tl.edited.connect(lambda: self._changed(True))
-        self.tl.selected.connect(lambda *_: self._edited())
-        self.tl.muteToggled.connect(self._mute_lane)
-        self.tl.viewChanged.connect(self._view_changed)
-
-        ed = QHBoxLayout()
-        ed.setSpacing(8)
-        for text, tip, fn, kind in (
-                ("\u2702  Split", "Cut the selected block at the playhead (S). Works on the video and on each audio lane.", self.split, "primary"),
-                ("Delete", "Delete the selected block (Del or Backspace). A deleted video block closes up; a deleted audio block goes silent.", self.delete_seg, "danger"),
-                ("Marker", "Add or remove a marker at the playhead (M)", self.toggle_marker, None),
-                ("Set start", "Trim the selected block's start to the playhead (I)", self.set_in, None),
-                ("Set end", "Trim the selected block's end to the playhead (O)", self.set_out, None),
-                ("Reset", "Bring back everything that was cut", self.reset, None)):
-            ed.addWidget(button(text, kind, fn, tip))
-        ed.addStretch(1)
-        left.addLayout(ed)
-        zr = QHBoxLayout()
-        zr.setSpacing(8)
-        self.result_lbl = muted("", wrap=False)
-        zr.addWidget(self.result_lbl)
-        zr.addStretch(1)
-        zr.addWidget(QLabel("Zoom"))
-        self.zoom = Slider(Qt.Horizontal)
-        self.zoom.setRange(0, 100)
-        self.zoom.setMinimumWidth(160)
-        self.zoom.setMaximumWidth(260)
-        self.zoom.valueChanged.connect(self._zoom_changed)
-        zr.addWidget(self.zoom)
-        zr.addWidget(button("Fit", None, lambda: self.tl.fit(), "Show the whole clip"))
-        left.addLayout(zr)
-        left.addWidget(self.tl)
-        self.hbar = QScrollBar(Qt.Horizontal)
-        self.hbar.valueChanged.connect(self._scrolled)
-        left.addWidget(self.hbar)
-        left.addWidget(muted("Click a video or audio block to select it, then press S (or the scissors) to split it and Delete or Backspace to remove it. "
-                             "A deleted audio block is silent in the export. Drag block edges to trim. Wheel zooms, Shift+wheel pans. "
-                             "J / K / L scrub and play, M adds a marker."))
-        root.addLayout(left, 1)
-
-        # ---------------- right: audio + export
-        scroll = SmoothScrollArea()
-        scroll.setWidgetResizable(True)
-        scroll.fit_width(430)
-        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-        holder = QWidget()
-        right = QVBoxLayout(holder)
-        right.setContentsMargins(0, 0, 8, 0)
-        right.setSpacing(14)
-
-        ac, al = card("Audio tracks")
-        al.addWidget(muted("Each recorded source is its own track. Set levels, nudge the mic to line it up with the game, or mute a track."))
+        ac, al = self._panel()
+        al.addWidget(muted("Every source has its own track. Set its level, or shift it to line it up."))
         self.tracks_box = QGridLayout()
         self.tracks_box.setVerticalSpacing(8)
         self.tracks_box.setColumnStretch(1, 1)
@@ -216,12 +167,10 @@ class EditorPage(QWidget):
         self.gain.valueChanged.connect(lambda *_: self._changed(True))
         gl.addWidget(self.gain, 1)
         al.addLayout(gl)
-        al.addWidget(muted("Raise this above 100% to make the whole clip louder in the export. A limiter stops it from clipping. "
-                           "The preview here is capped at full volume, so judge the result by playing the exported clip."))
-        right.addWidget(ac)
-
-        lc, ll = card("Layers: text, pictures, GIFs")
-        ll.addWidget(muted("Text, stickers (any PNG) and GIFs shown on the finished clip. Times are on the result timeline, after your cuts."))
+        al.addWidget(muted("Above 100% makes the exported clip louder. You hear the difference in the export, not in this preview."))
+        self._add_panel("audio", ac)
+        lc, ll = self._panel()
+        ll.addWidget(muted("Text, pictures and GIFs on top of the video. Times count after your cuts."))
         r = QHBoxLayout()
         r.addWidget(button("Add text", "primary", self.add_text, "Text at the playhead (T)"))
         r.addWidget(button("Picture / GIF...", None, self.add_image))
@@ -269,9 +218,8 @@ class EditorPage(QWidget):
         pg.addWidget(button("Remove layer", "danger", self.remove_layer), 7, 0, 1, 3)
         ll.addWidget(self.lp)
         self.lp.hide()
-        right.addWidget(lc)
-
-        ec, el = card("Export")
+        self._add_panel("layers", lc)
+        ec, el = self._panel()
         self.mode = QComboBox()
         self.mode.addItems(["Best quality", "Target file size"])
         self.mode.currentIndexChanged.connect(self._mode_changed)
@@ -293,7 +241,7 @@ class EditorPage(QWidget):
             b = button(f"{mb}", "chip", lambda _=False, m=mb: self.target.setValue(m))
             r2.addWidget(b)
         sr.addLayout(r2)
-        sr.addWidget(muted("The encoder is tuned to land just under this size and retries automatically if it overshoots. Upload limits change, so check the one you need."))
+        sr.addWidget(muted("Lands just under this size."))
         el.addWidget(self.size_row)
         self.qual = QComboBox()
         self.qual.addItem("High (larger file)", 16)
@@ -339,7 +287,7 @@ class EditorPage(QWidget):
         el.addWidget(self.save_mode)
         self.save_note = muted("")
         el.addWidget(self.save_note)
-        self.export_btn = button("Export MP4", "primary", self.export)
+        self.export_btn = button("Export now", "primary", self.export)
         el.addWidget(self.export_btn)
         self.bar = QProgressBar()
         self.bar.setRange(0, 1000)
@@ -348,12 +296,86 @@ class EditorPage(QWidget):
         self.cancel_btn = button("Cancel", "danger", self.cancel_export)
         self.cancel_btn.hide()
         el.addWidget(self.cancel_btn)
-        right.addWidget(ec)
-        right.addStretch(1)
-        scroll.setWidget(holder)
-        polish(holder)
+        self._add_panel("export", ec)
+        side.setFixedWidth(max(372, max(p.minimumSizeHint().width() for p in self._panel_of.values())))
         self.layer_list.setSizeAdjustPolicy(QListWidget.AdjustIgnored)
-        root.addWidget(scroll)
+
+        # ---------------- one toolbar: cut on the left, play in the middle, view on the right
+        bar = QFrame()
+        bar.setObjectName("toolbar")
+        tb = QHBoxLayout(bar)
+        tb.setContentsMargins(10, 7, 14, 7)
+        tb.setSpacing(2)
+        self.tools = [IconButton("editor", "Split the selected block at the playhead (S)", self.split, "Split"),
+                      IconButton("trash", "Delete the selected block (Delete or Backspace)", self.delete_seg, kind="tool_bad"),
+                      IconButton("tin", "Start the selected block here (I)", self.set_in),
+                      IconButton("tout", "End the selected block here (O)", self.set_out),
+                      IconButton("marker", "Add or remove a marker (M)", self.toggle_marker),
+                      IconButton("reset", "Bring back everything that was cut", self.reset)]
+        left = QHBoxLayout()
+        left.setSpacing(2)
+        for n, b in enumerate(self.tools):
+            left.addWidget(b)
+            if n in (1, 3):
+                left.addWidget(self._sep())
+        left.addStretch(1)
+        mid = QHBoxLayout()
+        mid.setSpacing(6)
+        mid.addWidget(IconButton("prev", "Back one frame (Left)", lambda: self.step(-1)))
+        self.play = IconButton("play", "Play or pause (Space)", self.toggle_play, kind="round", size=20)
+        mid.addWidget(self.play)
+        mid.addWidget(IconButton("next", "Forward one frame (Right)", lambda: self.step(1)))
+        self.time_lbl = QLabel("0:00.0 / 0:00.0")
+        self.time_lbl.setMinimumWidth(118)
+        mid.addWidget(self.time_lbl)
+        right = QHBoxLayout()
+        right.setSpacing(6)
+        right.addStretch(1)
+        self.prev_track = QComboBox()
+        self.prev_track.setToolTip("Which track you hear in this preview")
+        self.prev_track.setMinimumWidth(96)
+        self.prev_track.currentIndexChanged.connect(self._preview_track)
+        right.addWidget(self.prev_track)
+        right.addWidget(IconButton("vol", "Preview volume"))
+        self.vol = Slider(Qt.Horizontal)
+        self.vol.setRange(0, 100)
+        self.vol.setValue(80)
+        self.vol.setFixedWidth(84)
+        self.vol.valueChanged.connect(lambda v: self.aout.setVolume(v / 100))
+        self.aout.setVolume(0.8)
+        right.addWidget(self.vol)
+        right.addWidget(self._sep())
+        right.addWidget(IconButton("zoom", "Show the whole clip", lambda: self.tl.fit()))
+        self.zoom = Slider(Qt.Horizontal)
+        self.zoom.setRange(0, 100)
+        self.zoom.setFixedWidth(104)
+        self.zoom.setToolTip("Zoom the timeline (or use the mouse wheel over it)")
+        self.zoom.valueChanged.connect(self._zoom_changed)
+        right.addWidget(self.zoom)
+        tb.addLayout(left, 1)
+        tb.addLayout(mid)
+        tb.addLayout(right, 1)
+        root.addWidget(bar)
+
+        # ---------------- bottom: the timeline over the full width
+        self.tl = Timeline()
+        self.tl.seek.connect(self.seek_to)
+        self.tl.edited.connect(lambda: self._changed(True))
+        self.tl.selected.connect(lambda *_: self._edited())
+        self.tl.muteToggled.connect(self._mute_lane)
+        self.tl.viewChanged.connect(self._view_changed)
+        root.addWidget(self.tl)
+        self.hbar = QScrollBar(Qt.Horizontal)
+        self.hbar.valueChanged.connect(self._scrolled)
+        root.addWidget(self.hbar)
+        foot = QHBoxLayout()
+        self.result_lbl = muted("", wrap=False)
+        foot.addWidget(self.result_lbl)
+        foot.addStretch(1)
+        foot.addWidget(IconButton("help", "Click a block to select it, drag its edges to trim.\nS split, Delete remove, I / O start and end, M marker, Space play,\n"
+                                          "J K L play back, pause and faster, Left / Right one frame.\nA deleted sound block is silent in the export. Wheel zooms, Shift+wheel moves.",
+                                  label="Shortcuts"))
+        root.addLayout(foot)
 
         # ---------------- player wiring + shortcuts
         self.player.positionChanged.connect(self._pos)
@@ -381,6 +403,46 @@ class EditorPage(QWidget):
         self.autosave = QTimer(self)
         self.autosave.timeout.connect(self._autosave)
         self.autosave.start(60000)
+
+    # ------------------------------------------------------------------ layout helpers
+    @staticmethod
+    def _panel():
+        f, lay = card()
+        lay.setSpacing(11)
+        return f, lay
+
+    def _add_panel(self, key: str, frame):
+        sc = SmoothScrollArea()
+        sc.setWidgetResizable(True)
+        sc.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        holder = QWidget()
+        v = QVBoxLayout(holder)
+        v.setContentsMargins(0, 0, 4, 0)
+        v.addWidget(frame)
+        v.addStretch(1)
+        polish(holder)
+        sc.setWidget(holder)
+        self.panels.addWidget(sc)
+        self._panel_of[key] = holder
+        setattr(sc, "key", key)
+
+    def show_panel(self, key: str):
+        self.tabs.set(key)
+        for n in range(self.panels.count()):
+            if self.panels.widget(n).key == key:
+                self.panels.setCurrentIndex(n)
+
+    def showEvent(self, e):
+        super().showEvent(e)
+        need = max(p.minimumSizeHint().width() for p in self._panel_of.values()) + 14
+        self._side.setFixedWidth(min(max(372, need), 470))
+
+    @staticmethod
+    def _sep():
+        f = QFrame()
+        f.setObjectName("sep")
+        f.setFixedHeight(22)
+        return f
 
     # ------------------------------------------------------------------ loading
     def load(self, path: str):
@@ -475,7 +537,7 @@ class EditorPage(QWidget):
         self.tl.set_view(v / 100.0, self.tl.v1 - self.tl.v0)
 
     def _set_enabled(self, on: bool):
-        for w in (self.export_btn, self.play, self.tl, self.undo_btn, self.redo_btn):
+        for w in (self.export_btn, self.to_export, self.play, self.tl, self.undo_btn, self.redo_btn, *self.tools):
             w.setEnabled(on)
         on or self.lp.hide()
 
@@ -535,7 +597,7 @@ class EditorPage(QWidget):
             return
         if self.player.playbackState() == QMediaPlayer.PlayingState:
             self.player.pause()
-            self.play.setText("Play")
+            self.play.set_icon("play")
             self._rate_i = 0
             self.player.setPlaybackRate(1.0)
         else:
@@ -543,7 +605,7 @@ class EditorPage(QWidget):
             if not any(a <= t < b for a, b in self.tl.segs) and self.tl.segs:
                 self.seek_to(next((a for a, b in self.tl.segs if a >= t), self.tl.segs[0][0]))
             self.player.play()
-            self.play.setText("Pause")
+            self.play.set_icon("pause")
 
     def seek_to(self, t: float):
         self.tl.pos = t
@@ -576,7 +638,7 @@ class EditorPage(QWidget):
                 nxt = next((a for a, b in self.tl.segs if a > t), None)
                 if nxt is None:
                     self.player.pause()
-                    self.play.setText("Play")
+                    self.play.set_icon("play")
                     self.seek_to(self.tl.segs[-1][1])
                 else:
                     self.seek_to(nxt)
@@ -796,7 +858,7 @@ class EditorPage(QWidget):
 
     def stop(self):
         self.player.pause()
-        self.play.setText("Play")
+        self.play.set_icon("play")
 
 
     # ------------------------------------------------------------------ timeline maths
@@ -940,6 +1002,7 @@ class EditorPage(QWidget):
         if not self.info:
             return
         a, b = self._layer_default_time()
+        self.show_panel("layers")
         self.layers.append(Layer(kind="text", text="Your text", size=0.09, x=0.5, y=0.85, start=a, end=b))
         self._layers_changed(select=len(self.layers) - 1)
 

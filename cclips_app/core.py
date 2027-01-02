@@ -14,7 +14,7 @@ from functools import lru_cache
 from pathlib import Path
 
 APP = "cclips"
-VERSION = "1.5.0"
+VERSION = "1.6.0"
 UPDATE_REPO = "diddysigmer-glitch/cclips"     # fixed: updates only ever come from this GitHub repo
 # Discord Rich Presence: the Application ID from https://discord.com/developers/applications. Put yours here to switch it on for everyone.
 DISCORD_APP_ID = "1588821967300067454"
@@ -139,6 +139,8 @@ DEFAULTS = dict(
                 dict(name="Hadouken", seq="DOWN,RIGHT,A", window=700)],
     ),
     share_consent=False,
+    share_fast=True,            # make a smaller copy first when that gives you the link sooner
+    share_speed=0.0,            # measured upload speed, bytes per second
     share_provider="Litterbox (temporary)",
     share_expiry="72h",
 )
@@ -566,6 +568,12 @@ def fmt_size(n: float) -> str:
             return f"{n:.0f} {unit}" if unit == "B" else f"{n:.1f} {unit}"
         n /= 1024
     return f"{n:.1f} GB"
+
+
+def fmt_mb(n: float) -> str:
+    """File size the way people compare clips: always in MB (GB from 1000 MB)."""
+    mb = n / 1024 ** 2
+    return f"{mb / 1024:.2f} GB" if mb >= 1000 else f"{mb:.0f} MB" if mb >= 100 else f"{mb:.1f} MB" if mb >= 0.1 else "0.1 MB"
 
 
 def reveal_in_folder(path) -> None:
