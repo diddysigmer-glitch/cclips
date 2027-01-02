@@ -3,7 +3,6 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from PySide6.QtCore import Qt
 from PySide6.QtGui import QBrush, QColor
 from PySide6.QtWidgets import (QHBoxLayout, QHeaderView, QLabel, QTableWidget, QTableWidgetItem,
                                QTabWidget, QVBoxLayout, QWidget)
@@ -208,7 +207,7 @@ class ErrorsPage(QWidget):
         auto, keep = self.ctx.settings.get("autofix_clips", True), self.ctx.settings.get("keep_backups", True)
 
         def work(emit, cancel):
-            iss = fixer.diagnose(tools, path, True)
+            iss = fixer.diagnose(tools, path, False)      # the recorder already verified it; decoding it all would steal CPU from the game
             fixable = [i for i in iss if i.fixable and i.severity != "info"]
             msg = None
             if auto and fixable:

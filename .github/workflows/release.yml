@@ -18,13 +18,29 @@ jobs:
         run: |
           $v = "${{ github.ref_name }}".TrimStart("v")
           (Get-Content cclips_app/core.py) -replace '^VERSION = ".*"', "VERSION = `"$v`"" | Set-Content cclips_app/core.py
+      - name: Test the engine and the window      # look at this step's log; it never blocks a release
+        continue-on-error: true
+        timeout-minutes: 20
+        shell: pwsh
+        run: |
+          choco install ffmpeg -y --no-progress
+          python -m pip install -r requirements.txt pillow
+          python selftest.py
+          $a = $LASTEXITCODE
+          python uitest.py
+          if ($a -or $LASTEXITCODE) { exit 1 }
       - name: Install Inno Setup
         run: choco install innosetup -y --no-progress
       - name: Build the installer
         shell: cmd
         run: make_installer.bat
+      - name: Pack the source copy (lets run.bat installs update themselves)
+        shell: pwsh
+        run: git archive --format=zip --prefix=cclips/ -o "dist/cclips-source-${{ github.ref_name }}.zip" HEAD
       - name: Publish the release
         uses: softprops/action-gh-release@v2
         with:
-          files: dist/cclips-setup-*.exe
+          files: |
+            dist/cclips-setup-*.exe
+            dist/cclips-source-*.zip
           generate_release_notes: true

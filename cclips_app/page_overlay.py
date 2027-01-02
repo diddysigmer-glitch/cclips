@@ -4,12 +4,12 @@ from __future__ import annotations
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QColor, QGuiApplication
 from PySide6.QtWidgets import (QColorDialog, QComboBox, QGridLayout, QHBoxLayout, QHeaderView, QLabel,
-                               QLineEdit, QSlider, QTableWidget, QTableWidgetItem,
+                               QLineEdit, QTableWidget, QTableWidgetItem,
                                QVBoxLayout, QWidget)
 
 from . import theme
 from .overlay import ANCHORS
-from .ui_common import Ctx, button, card, muted, SliderField, SmoothScrollArea, Switch
+from .ui_common import Ctx, button, card, muted, Slider, SliderField, SmoothScrollArea, Switch
 
 
 class OverlayPage(QWidget):
@@ -70,7 +70,7 @@ class OverlayPage(QWidget):
         self.pos = QComboBox()
         self.pos.addItems(ANCHORS)
         self.pos.setCurrentText(o["position"])
-        self.margin = SliderField()
+        self.margin = SliderField(width=0)
         self.margin.setRange(0, 400)
         self.margin.setSuffix(" px")
         self.margin.setValue(int(o["margin"]))
@@ -78,11 +78,11 @@ class OverlayPage(QWidget):
         for i, sc in enumerate(QGuiApplication.screens()):
             self.screen.addItem(f"Display {i + 1}", i)
         self.screen.setCurrentIndex(min(int(o["screen"]), max(self.screen.count() - 1, 0)))
-        self.scale = QSlider(Qt.Horizontal)
+        self.scale = Slider(Qt.Horizontal)
         self.scale.setRange(50, 250)
         self.scale.setValue(int(o["scale"]))
         self.scale_lbl = QLabel(f"{o['scale']}%")
-        self.opacity = QSlider(Qt.Horizontal)
+        self.opacity = Slider(Qt.Horizontal)
         self.opacity.setRange(30, 100)
         self.opacity.setValue(int(o["opacity"]))
         self.opacity_lbl = QLabel(f"{o['opacity']}%")

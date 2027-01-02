@@ -4,48 +4,13 @@ from __future__ import annotations
 import hashlib
 from pathlib import Path
 
-from PySide6.QtCore import QTimer, QUrl, Qt, Signal
+from PySide6.QtCore import QUrl, Qt
 from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer
 from PySide6.QtMultimediaWidgets import QVideoWidget
-from PySide6.QtWidgets import QHBoxLayout, QLabel, QSlider, QStyle, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QHBoxLayout, QLabel, QVBoxLayout, QWidget
 
 from . import core
-from .ui_common import Ctx, button
-
-
-class SeekSlider(QSlider):
-    """A slider where clicking anywhere jumps there (a plain QSlider only pages toward the click)."""
-    jumped = Signal(int)
-
-    def _val(self, e):
-        x = e.position().x() if hasattr(e, "position") else e.x()
-        return QStyle.sliderValueFromPosition(self.minimum(), self.maximum(), int(x), max(self.width(), 1))
-
-    def mousePressEvent(self, e):
-        if e.button() == Qt.LeftButton:
-            v = self._val(e)
-            self.setValue(v)
-            self.jumped.emit(v)
-            self.setSliderDown(True)
-            e.accept()
-        else:
-            super().mousePressEvent(e)
-
-    def mouseMoveEvent(self, e):
-        if self.isSliderDown():
-            v = self._val(e)
-            self.setValue(v)
-            self.jumped.emit(v)
-            e.accept()
-        else:
-            super().mouseMoveEvent(e)
-
-    def mouseReleaseEvent(self, e):
-        if self.isSliderDown():
-            self.setSliderDown(False)
-            e.accept()
-        else:
-            super().mouseReleaseEvent(e)
+from .ui_common import Ctx, Slider, button
 
 
 def _t(ms: int) -> str:
@@ -77,12 +42,12 @@ class ViewerPage(QWidget):
         self.back = button("\u2190  Back", None, self.close_viewer, "Back to your clips (Esc)")
         self.play = button("Pause", "primary", self.toggle, "Play / pause (Space)")
         self.play.setMinimumWidth(84)
-        self.pos = SeekSlider(Qt.Horizontal)
+        self.pos = Slider(Qt.Horizontal)
         self.pos.setRange(0, 1000)
         self.pos.jumped.connect(self._seek_to)
         self.time = QLabel("0:00 / 0:00")
         self.time.setMinimumWidth(92)
-        self.vol = QSlider(Qt.Horizontal)
+        self.vol = Slider(Qt.Horizontal)
         self.vol.setRange(0, 100)
         self.vol.setValue(80)
         self.vol.setFixedWidth(90)

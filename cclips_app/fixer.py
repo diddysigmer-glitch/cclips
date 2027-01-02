@@ -66,13 +66,16 @@ def diagnose(tools: Tools, path, deep=True) -> list[Issue]:
     if "moov" in atoms and "mdat" in atoms and atoms.index("moov") > atoms.index("mdat"):
         iss.append(Issue(path, "no_faststart", "warn",
                          "The index is at the end of the file, so browsers and chat apps cannot start it quickly."))
-    if info["vcodec"] != "h264":
-        iss.append(Issue(path, "vcodec", "warn",
-                         f"Video codec is {info['vcodec'] or 'unknown'}, not H.264. Many players and Discord will not preview it."))
+    webm = path.lower().endswith(".webm")          # VP9/AV1 + Opus is exactly what belongs in a WebM
+    if info["vcodec"] != "h264" and not webm:
+        good = info["vcodec"] in ("hevc", "av1")    # a choice, not a fault: say so, but never convert it behind the user's back
+        iss.append(Issue(path, "vcodec", "info" if good else "warn",
+                         f"Video codec is {info['vcodec'] or 'unknown'}, not H.264. Many browsers and Discord will not preview it.",
+                         True, "Convert to H.264" if good else "Fix"))
     elif info["pix_fmt"] and info["pix_fmt"] != "yuv420p":
         iss.append(Issue(path, "pixfmt", "warn",
                          f"Pixel format is {info['pix_fmt']}. Browsers and Discord only play yuv420p."))
-    bad_a = [a for a in info["audio"] if a["codec"] != "aac"]
+    bad_a = [a for a in info["audio"] if a["codec"] != "aac" and not webm]
     if bad_a:
         iss.append(Issue(path, "acodec", "warn", f"Audio codec is {bad_a[0]['codec']}, not AAC."))
     if info["audio"]:
@@ -128,14 +131,15 @@ def apply_fix(tools: Tools, path, issues: list[Issue], keep_backup=True) -> tupl
             orig = probe(tools, path)
         except Exception:
             damaged = True
-    tmp = path.with_name(path.stem + ".fixing.mp4")
+    ext = path.suffix.lower() if path.suffix.lower() in (".mp4", ".mkv", ".mov", ".webm") else ".mp4"
+    tmp = path.with_name(path.stem + ".fixing" + ext)        # keep the container the file name promises
     cmd = [tools.ffmpeg, "-hide_banner", "-loglevel", "error", "-y"]
     if damaged or "decode" in codes:
         cmd += ["-fflags", "+genpts+discardcorrupt", "-err_detect", "ignore_err"]
     cmd += ["-i", str(path), "-map", "0:v:0", "-map", "0:a?"]
     cmd += ["-c:v", "libx264", "-crf", "18", "-preset", "veryfast", "-pix_fmt", "yuv420p"] if reencode_v else ["-c:v", "copy"]
     cmd += ["-c:a", "aac", "-b:a", "160k", "-af", "aresample=async=1:first_pts=0"] if reencode_a else ["-c:a", "copy"]
-    cmd += ["-avoid_negative_ts", "make_zero", "-movflags", "+faststart", str(tmp)]
+    cmd += ["-avoid_negative_ts", "make_zero"] + (["-movflags", "+faststart"] if ext in (".mp4", ".mov") else []) + [str(tmp)]
     r = run(cmd)
     if r.returncode != 0 or not tmp.exists():
         tmp.unlink(missing_ok=True)

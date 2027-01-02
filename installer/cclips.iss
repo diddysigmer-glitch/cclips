@@ -23,6 +23,8 @@ PrivilegesRequired=lowest
 PrivilegesRequiredOverridesAllowed=dialog
 UninstallDisplayIcon={app}\cclips.exe
 SetupIconFile=..\assets\cclips.ico
+WizardImageFile=wizard.bmp
+WizardSmallImageFile=wizard_small.bmp
 CloseApplications=yes
 RestartApplications=no
 
@@ -40,5 +42,7 @@ Name: "{userstartup}\cclips"; Filename: "{app}\cclips.exe"; Tasks: autostart
 
 [Run]
 Filename: "{app}\cclips.exe"; Description: "Launch cclips"; Flags: nowait postinstall skipifsilent
+; Updating from inside cclips runs this installer silently: open cclips again afterwards.
+Filename: "{app}\cclips.exe"; Flags: nowait; Check: WizardSilent
 
 ; Settings, logs and clips are kept on uninstall (they live in %APPDATA%\cclips and your clips folder).

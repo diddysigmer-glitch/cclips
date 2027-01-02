@@ -11,8 +11,8 @@ from PySide6.QtGui import QGuiApplication, QIcon, QKeySequence, QPixmap, QShortc
 from PySide6.QtWidgets import (QAbstractItemView, QComboBox, QFileDialog, QHBoxLayout, QLabel, QLineEdit, QListWidget,
                                QListWidgetItem, QMenu, QMessageBox, QVBoxLayout, QWidget)
 
-from . import core, theme
-from .ui_common import Ctx, button, card, muted
+from . import core
+from .ui_common import Ctx, Empty, button, card, muted, rounded
 
 
 def library(settings) -> list[dict]:
@@ -107,11 +107,12 @@ class ClipsPage(QWidget):
         lay.addLayout(top)
 
         self.list = QListWidget()
+        self.list.setObjectName("grid")
         self.list.setViewMode(QListWidget.IconMode)
         self.list.setResizeMode(QListWidget.Adjust)
         self.list.setMovement(QListWidget.Static)
-        self.list.setIconSize(QSize(250, 140))
-        self.list.setGridSize(QSize(272, 212))
+        self.list.setIconSize(QSize(256, 144))
+        self.list.setGridSize(QSize(284, 214))
         self.list.setSpacing(4)
         self.list.setWordWrap(True)
         self.list.setUniformItemSizes(True)
@@ -125,6 +126,8 @@ class ClipsPage(QWidget):
         self._del_key.setContext(Qt.WidgetShortcut)
         self._del_key.activated.connect(self.delete)
         lay.addWidget(self.list, 1)
+        self.empty = Empty("No clips yet", "Turn replay on, play, and press your clip key. Your clips show up here.")
+        lay.addWidget(self.empty, 1)
 
         bar, bl = card()
         row = QHBoxLayout()
@@ -145,6 +148,7 @@ class ClipsPage(QWidget):
         self.detail = muted("")
         bl.addWidget(self.detail)
         lay.addWidget(bar)
+        self.bar = bar
         self._sel()
         ctx.clipsChanged.connect(self.refresh)
         ctx.issuesChanged.connect(self._paint_flags)
@@ -161,9 +165,13 @@ class ClipsPage(QWidget):
             li.setData(Qt.UserRole, it["path"])
             li.setData(Qt.UserRole + 1, it["kind"])
             li.setIcon(self._placeholder())
-            li.setSizeHint(QSize(262, 204))
+            li.setSizeHint(QSize(274, 204))
             self.list.addItem(li)
             self.items[it["path"]] = (li, it)
+        none = not self.items
+        self.list.setVisible(not none)
+        self.bar.setVisible(not none)
+        self.empty.setVisible(none)
         self.apply_filter()
         if self.ctx.tools:
             todo = [(p, it["mtime"]) for p, (li, it) in self.items.items() if p not in self.meta or
@@ -178,16 +186,7 @@ class ClipsPage(QWidget):
         self._paint_flags()
 
     def _placeholder(self) -> QIcon:
-        pm = QPixmap(250, 140)
-        pm.fill(Qt.GlobalColor.transparent)
-        from PySide6.QtGui import QColor, QPainter
-        p = QPainter(pm)
-        p.setRenderHint(QPainter.Antialiasing)
-        p.setBrush(QColor(theme.current["panel2"]))
-        p.setPen(Qt.NoPen)
-        p.drawRoundedRect(0, 0, 250, 140, 10, 10)
-        p.end()
-        return QIcon(pm)
+        return QIcon(rounded(QPixmap(), 256, 144, 12))
 
     def _placeholder_refresh(self):
         self.refresh()
@@ -203,18 +202,15 @@ class ClipsPage(QWidget):
         if m.get("thumb"):
             pm = QPixmap(m["thumb"])
             if not pm.isNull():
-                li.setIcon(QIcon(pm.scaled(250, 140, Qt.KeepAspectRatio, Qt.SmoothTransformation)))
+                li.setIcon(QIcon(rounded(pm, 256, 144, 12, core.fmt_time(m["duration"]) if m.get("duration") else "", "REC" if it["kind"] == "rec" else "")))
         li.setText(self._label(it, m))
 
     def _label(self, it, m) -> str:
-        name = Path(it["path"]).name
+        name = Path(it["path"]).stem
         bits = [core.fmt_size(it["size"])]
-        if m and m.get("duration"):
-            bits.insert(0, core.fmt_time(m["duration"]))
         bits.append(time.strftime("%b %d %H:%M", time.localtime(it["mtime"])))
-        tag = "REC  " if it["kind"] == "rec" else ""
         flag = "!  " if any(i.path == it["path"] and i.severity != "info" for i in self.ctx.issues) else ""
-        return f"{flag}{tag}{name}\n" + " \u00b7 ".join(bits)
+        return f"{flag}{name}\n" + " \u00b7 ".join(bits)
 
     def _paint_flags(self):
         for p, (li, it) in self.items.items():

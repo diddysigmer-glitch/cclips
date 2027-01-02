@@ -14,7 +14,7 @@ from functools import lru_cache
 from pathlib import Path
 
 APP = "cclips"
-VERSION = "1.2.3"
+VERSION = "1.3.0"
 UPDATE_REPO = "diddysigmer-glitch/cclips"     # fixed: updates only ever come from this GitHub repo
 IS_WIN = sys.platform.startswith("win")
 IS_MAC = sys.platform == "darwin"
@@ -66,7 +66,7 @@ DEFAULTS = dict(
     fps=60,
     capture="ddagrab",          # ddagrab (GPU desktop duplication: smooth, works with fullscreen games) | gdigrab (old, slow) on Windows
     encoder="libx264",          # libx264 | h264_nvenc | h264_amf | h264_qsv
-    quality=21,                 # CRF / CQ, lower = better
+    quality=18,                 # CRF / CQ, lower = better
     codec="h264",               # capture codec: h264 | hevc
     rate_control="crf",         # crf (constant quality) | bitrate
     video_kbps=12000,           # used when rate_control == "bitrate"
@@ -83,7 +83,7 @@ DEFAULTS = dict(
     record_hotkey="f10",        # start/stop full recording
     audio_kbps=160,
     ffmpeg_dir="",
-    theme="Midnight",
+    theme="Six",
     accent="",                  # custom accent colour override, "#rrggbb"
     start_buffer_on_launch=False,
     minimize_to_tray=True,
@@ -110,14 +110,18 @@ DEFAULTS = dict(
     recent_projects=[],
     window_mode="maximized",    # maximized | fullscreen | normal: how the window opens every time
     clip_popup=True,            # show the cclips logo for a moment when a clip is saved
-    popup_ms=1000,
+    popup_ms=2600,
+    notify_hidden=True,         # keep notifications out of recordings (Windows 10 2004+)
+    rec_badge=True,             # small REC timer on screen while recording
+    fresh_clips=False,          # a new clip never repeats footage that is already in the previous clip
+    gpu_direct=True,            # capture -> encoder without leaving the graphics card
     popup_corner="top-right",   # top-right | top-left | bottom-right | bottom-left
     hold_record=False,          # one key: tap = save replay, hold = start/stop recording
     hold_ms=700,
-    schema=2,
+    schema=3,
     mix_track=True,             # write a game+mic mixed track first so every player hears both
     prefer_gpu=True,            # use NVENC/AMF/QuickSync automatically when the encoder is still the CPU default
-    recorder_prio="normal",      # CPU priority of the replay recorder: normal | above (never below: starving it makes the clip stutter)
+    recorder_prio="auto",       # CPU priority of the recorder: auto | normal | above (never below: starving it makes the clip stutter)
     job_priority="below",       # CPU priority of exports and compressions: idle | below | normal
     job_threads=0,              # encoder threads for exports (0 = automatic)
     auto_install_updates=False,
@@ -155,11 +159,25 @@ class Settings(dict):
             if self.get("recorder_prio") == "below":
                 self["recorder_prio"] = "normal"
             self["schema"] = 2
+        if saved and int(saved.get("schema", 0)) < 3:      # 1.3: undo the slow fallbacks older versions made permanent
+            if self.get("capture") == "gdigrab":
+                self["capture"] = "ddagrab"
+            if self.get("recorder_prio") == "normal":
+                self["recorder_prio"] = "auto"
+            if int(self.get("quality", 21)) == 21:
+                self["quality"] = 18
+            if self.get("theme") == "Midnight":
+                self["theme"] = "Six"
+            if int(self.get("popup_ms", 1000)) == 1000:
+                self["popup_ms"] = 2600
+            self["schema"] = 3
             self.save()
 
     def save(self):
         try:
-            self.path.write_text(json.dumps(self, indent=2), "utf-8")
+            tmp = self.path.with_suffix(".tmp")           # write aside, then swap: a crash can never leave half a file
+            tmp.write_text(json.dumps(self, indent=2), "utf-8")
+            os.replace(tmp, self.path)
         except OSError:
             pass
 
@@ -558,6 +576,59 @@ def open_folder(path) -> None:
         subprocess.Popen(["open", path])
     else:
         subprocess.Popen(["xdg-open", path])
+
+
+# --------------------------------------------------------------------------- is the real screen moving?
+def frames_differ(a: bytes, b: bytes, level: int = 12, share: float = 0.02) -> bool:
+    """True if more than `share` of the pixels changed by more than `level`."""
+    return sum(1 for x, y in zip(a, b) if abs(x - y) > level) > share * max(len(a), 1)
+
+
+def screen_sample(geom=None) -> bytes | None:
+    """A 64x36 greyscale look at the real screen, independent of ffmpeg. Windows only."""
+    if not IS_WIN:
+        return None
+    import ctypes
+    from ctypes import wintypes
+    u, g = ctypes.WinDLL("user32"), ctypes.WinDLL("gdi32")
+    for fn, res, args in ((u.GetDC, wintypes.HDC, [wintypes.HWND]), (u.ReleaseDC, ctypes.c_int, [wintypes.HWND, wintypes.HDC]),
+                          (g.CreateCompatibleDC, wintypes.HDC, [wintypes.HDC]), (g.DeleteDC, wintypes.BOOL, [wintypes.HDC]),
+                          (g.CreateCompatibleBitmap, wintypes.HBITMAP, [wintypes.HDC, ctypes.c_int, ctypes.c_int]),
+                          (g.SelectObject, wintypes.HGDIOBJ, [wintypes.HDC, wintypes.HGDIOBJ]), (g.DeleteObject, wintypes.BOOL, [wintypes.HGDIOBJ]),
+                          (g.StretchBlt, wintypes.BOOL, [wintypes.HDC] + [ctypes.c_int] * 4 + [wintypes.HDC] + [ctypes.c_int] * 4 + [wintypes.DWORD]),
+                          (g.SetStretchBltMode, ctypes.c_int, [wintypes.HDC, ctypes.c_int]),
+                          (g.GetDIBits, ctypes.c_int, [wintypes.HDC, wintypes.HBITMAP, wintypes.UINT, wintypes.UINT, ctypes.c_void_p, ctypes.c_void_p, wintypes.UINT])):
+        fn.restype, fn.argtypes = res, args
+    x, y, w, h = geom or (0, 0, u.GetSystemMetrics(0), u.GetSystemMetrics(1))
+    dc = u.GetDC(None)
+    mem = g.CreateCompatibleDC(dc)
+    bmp = g.CreateCompatibleBitmap(dc, 64, 36)
+    old = g.SelectObject(mem, bmp)
+    try:
+        g.SetStretchBltMode(mem, 3)                       # COLORONCOLOR: cheap
+        if not g.StretchBlt(mem, 0, 0, 64, 36, dc, x, y, w, h, 0x00CC0020):
+            return None
+        g.SelectObject(mem, old)
+        hdr = (ctypes.c_uint32 * 10)(40, 64, 0xFFFFFFFF & -36, 1 | (32 << 16), 0, 0, 0, 0, 0, 0)     # BITMAPINFOHEADER, top-down 32 bit
+        buf = ctypes.create_string_buffer(64 * 36 * 4)
+        if g.GetDIBits(mem, bmp, 0, 36, buf, hdr, 0) != 36:
+            return None
+        raw = buf.raw
+        return bytes((raw[i] + raw[i + 1] * 2 + raw[i + 2]) >> 2 for i in range(0, len(raw), 4))
+    finally:
+        g.DeleteObject(bmp)
+        g.DeleteDC(mem)
+        u.ReleaseDC(None, dc)
+
+
+def screen_is_moving(geom=None) -> bool:
+    """Look at the screen three times. Moving means it changed every time, so a blinking cursor or one click does not count."""
+    import time as _t
+    shots = [screen_sample(geom)]
+    for _ in range(2):
+        _t.sleep(0.5)
+        shots.append(screen_sample(geom))
+    return all(shots) and frames_differ(shots[0], shots[1]) and frames_differ(shots[1], shots[2])
 
 
 # --------------------------------------------------------------------------- encoders, names, disk

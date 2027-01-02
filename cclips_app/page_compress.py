@@ -5,7 +5,7 @@ from pathlib import Path
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (QComboBox, QFileDialog, QGridLayout, QHBoxLayout, QLabel,
-                               QLineEdit, QListWidget, QListWidgetItem, QSlider, QVBoxLayout,
+                               QLineEdit, QListWidget, QListWidgetItem, QVBoxLayout,
                                QWidget)
 
 from . import core
@@ -68,7 +68,7 @@ class CompressPage(QWidget):
         # ---------------- right: settings
         scroll = SmoothScrollArea()
         scroll.setWidgetResizable(True)
-        scroll.setFixedWidth(470)
+        scroll.fit_width(470)
         scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         holder = QWidget()
         right = QVBoxLayout(holder)
@@ -93,7 +93,7 @@ class CompressPage(QWidget):
         sr.setContentsMargins(0, 0, 0, 0)
         r1 = QHBoxLayout()
         r1.addWidget(QLabel("Size"))
-        self.mb = SliderField(0.5, 200, 10, 0.5, suffix=" MB", decimals=1, width=0)
+        self.mb = SliderField(0.5, 500, 10, 0.5, suffix=" MB", decimals=1, width=0, curve=2)
         self.mb.valueChanged.connect(self._custom)
         r1.addWidget(self.mb, 1)
         sr.addLayout(r1)
@@ -115,7 +115,7 @@ class CompressPage(QWidget):
         br = QHBoxLayout(self.b_row)
         br.setContentsMargins(0, 0, 0, 0)
         br.addWidget(QLabel("Bitrate"))
-        self.kbps = SliderField(300, 100000, 8000, 100, suffix=" kb/s", width=0)
+        self.kbps = SliderField(300, 100000, 8000, 100, suffix=" kb/s", width=0, curve=2.5)
         self.kbps.valueChanged.connect(self._custom)
         br.addWidget(self.kbps, 1)
         l.addWidget(self.b_row)

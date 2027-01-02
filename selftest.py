@@ -1,7 +1,7 @@
-import subprocess
 """Headless engine self-test. Uses synthetic sources, never touches your desktop.
 Run:  python selftest.py   (needs ffmpeg + ffprobe on PATH or in ./ffmpeg)"""
 import os
+import subprocess
 import sys
 import tempfile
 import threading
@@ -81,6 +81,7 @@ core.run([tools.ffmpeg, "-y", "-loglevel", "error", "-i", str(clip), "-c:v", "li
 iss = fixer.diagnose(tools, bad)
 check("diagnose finds non-H.264", any(i.code == "vcodec" for i in iss), [i.code for i in iss])
 ok, msg, p = fixer.apply_fix(tools, bad, [i for i in iss if i.fixable])
+check("HEVC is a choice, not a fault to auto-convert", all(i.severity == "info" for i in iss if i.code == "vcodec"))
 check("auto-fix re-encodes to H.264", ok and core.probe(tools, bad)["vcodec"] == "h264", msg)
 
 # fixer: truncated file
@@ -169,6 +170,112 @@ try:
 except Exception as e:
     rb2.stop()
     check("recorder hevc + mkv", False, str(e)[-300:])
+
+# ---------------------------------------------------------------- v1.3: smooth, fresh clips and recordings that cannot be lost
+def pts(path, stream="v"):
+    r = core.run([tools.ffprobe, "-v", "error", "-select_streams", stream, "-show_entries", "packet=pts_time", "-of", "csv=p=0", str(path)])
+    return sorted(float(x.strip(",")) for x in r.stdout.split() if x.strip(","))
+
+
+def rec(**kw):
+    st = core.Settings()
+    st.update(output_dir=str(Path(home) / "c3"), recordings_dir=str(Path(home) / "r3"), fps=60, buffer_seconds=5, encoder="libx264")
+    st.update(kw)
+    return recorder.ReplayBuffer(tools, st)
+
+
+mine = Path(home) / "MyVideos"
+(mine / "sub").mkdir(parents=True)
+(mine / "important.txt").write_text("x"); (mine / "sub" / "photo.jpg").write_text("x"); (mine / "seg_notes.ts").write_text("x")
+b = rec(buffer_dir=str(mine)); b.start(); time.sleep(8)
+t0 = time.time(); c = b.save("Pacing"); took = time.time() - t0
+v = pts(c); gaps = [(y - x) * 1000 for x, y in zip(v, v[1:])]
+check("every frame evenly spaced (no hitch where pieces meet)", max(gaps) < 18.5 and min(gaps) > 15, f"{len(v)} frames, {min(gaps):.1f} to {max(gaps):.1f} ms")
+a_ = pts(c, "a:0"); ag = [(y - x) * 1000 for x, y in zip(a_, a_[1:])]
+check("sound has no gaps either", max(ag) < 23.5, f"worst {max(ag):.1f} ms")
+check("clip is exactly the chosen length", abs(core.probe(tools, c)["duration"] - 5) < 0.2, f"{core.probe(tools, c)['duration']:.2f} s, saved in {took:.1f} s")
+check("colours are tagged BT.709", "bt709" in core.run([tools.ffprobe, "-v", "error", "-select_streams", "v", "-show_entries", "stream=color_space", "-of", "csv=p=0", str(c)]).stdout)
+b.stop()
+check("a chosen buffer folder keeps all its own files", (mine / "important.txt").exists() and (mine / "sub" / "photo.jpg").exists() and (mine / "seg_notes.ts").exists())
+check("buffer cleans up after itself", not list(mine.rglob("session_*")))
+
+# two clips in a row: the second one is new footage
+b = rec(fresh_clips=True, buffer_seconds=10); b.start(); time.sleep(5); c1 = b.save("one"); time.sleep(3); c2_ = b.save("two"); b.stop()
+d2 = core.probe(tools, c2_)["duration"]
+check("fresh clips: nothing repeated from the previous clip", 2 <= d2 <= 5.2, f"{core.probe(tools, c1)['duration']:.1f} s then {d2:.1f} s")
+
+# picture capture ends while the sound goes on (display change, UAC screen, driver reset)
+os.environ["CCLIPS_TEST_VIDEO"] = "testsrc2=size=640x360:rate=60:duration=5"
+b = rec(); b.start(); t0 = time.time(); err = None
+while not err and time.time() - t0 < 25:
+    time.sleep(0.5); err = b.alive_error()
+check("dead picture is noticed quickly", err and err.startswith("STALL") and time.time() - t0 < 12, f"{time.time() - t0 - 5:.1f} s after it died")
+try:
+    b.save(); check("no clip from a dead capture", False)
+except RuntimeError as e:
+    check("no clip from a dead capture", True, str(e))
+b.stop()
+
+# capture repeats one old picture although the screen moves / although the screen is really still
+os.environ["CCLIPS_TEST_VIDEO"] = "color=c=navy:size=640x360:rate=60"
+real = core.screen_is_moving
+for moving in (False, True):
+    recorder.ReplayBuffer._last_motion_restart = 0.0
+    core.screen_is_moving = lambda geom=None, m=moving: m
+    b = rec(); b.start(); t0 = time.time(); err = None
+    while not err and time.time() - t0 < 14:
+        time.sleep(0.5); err = b.alive_error()
+    b.stop()
+    check("stuck picture is noticed while the screen moves" if moving else "a still desktop is not mistaken for a freeze", bool(err) == moving, err or "kept running")
+core.screen_is_moving = real
+del os.environ["CCLIPS_TEST_VIDEO"]
+
+# recordings: stop + save at the same time, crash, and cclips itself being killed
+b = rec(); b.start(); b.start_recording("Big")
+time.sleep(4)
+real_join = b._ffmpeg_join
+b._ffmpeg_join = lambda *a, **k: (time.sleep(3), real_join(*a, **k))[1]         # a long recording takes a while to write
+res = {}
+th = threading.Thread(target=lambda: res.update(p=b.stop_recording())); th.start(); time.sleep(0.3); b.stop(); th.join()
+check("stopping the buffer while a recording is being written keeps it whole", core.probe(tools, res["p"])["duration"] > 3.5, f"{core.probe(tools, res['p'])['duration']:.1f} s")
+check("and then cleans up", not b.dir.exists())
+b = rec(); b.start(); b.start_recording("Crash"); time.sleep(5); b.proc.kill(); b.proc.wait(); err = b.alive_error()
+b2 = rec(); b2.start(); p = b.salvage(); dur = core.probe(tools, p)["duration"]
+check("recorder crash: recording rescued while a new buffer runs", dur > 3.5 and b2.running, f"{dur:.1f} s")
+b2.start_recording("Killed"); time.sleep(4); b2._stop.set(); b2.proc.kill(); b2.proc.wait()
+ok_, bad_ = recorder.recover_sessions(tools, b2.s)
+check("cclips killed: recording rescued at the next start", len(ok_) == 1 and core.probe(tools, ok_[0])["duration"] > 2.5 and not b2.dir.exists(), [str(x) for x in ok_ + bad_][:2])
+b = rec(recordings_dir=str(mine / "important.txt" / "x")); b.start(); b.start_recording("NoDisk"); time.sleep(3)
+try:
+    b.stop_recording(); failed = False
+except Exception:  # noqa: BLE001
+    failed = True
+b.stop(); b.s["recordings_dir"] = str(Path(home) / "r3")
+ok_, bad_ = recorder.recover_sessions(tools, b.s)
+check("a recording that could not be written is kept and rescued later", failed and len(ok_) == 1)
+
+# command line for a real Windows PC (only built here, the capture itself needs Windows)
+recorder.IS_WIN, recorder.TEST_SOURCE = True, False
+def cmdline(**kw):
+    x = rec(encoder="h264_nvenc", display_geom=[0, 0, 2560, 1440], **kw)
+    return x, " ".join(x.build_cmd()[0])
+x, line = cmdline()
+check("GPU path never touches the CPU", x.gpu_direct() and "hwdownload" not in line and "-map 0:v:0" in line and "h264_nvenc" in line)
+check("AMD uses the standard path", not rec(encoder="h264_amf", display_geom=[0, 0, 1920, 1080]).gpu_direct())
+note = x._diagnose("Error: No capable devices found d3d11")
+x2, line2 = cmdline(gpu_direct=False)
+check("and falls back to the standard path first", "Direct GPU" in note and not x.gpu_direct() and "hwdownload" in line2 and "format=nv12" in line2)
+check("scaling down uses the standard path", "hwdownload" in cmdline(max_height=1080)[1])
+recorder.IS_WIN, recorder.TEST_SOURCE = core.IS_WIN, True
+
+from cclips_app import updater  # noqa: E402
+import hashlib  # noqa: E402
+f_ = Path(home) / "upd.bin"; f_.write_bytes(b"abc")
+updater.verify(f_, "sha256:" + hashlib.sha256(b"abc").hexdigest())
+try:
+    updater.verify(f_, "sha256:" + "0" * 64); check("tampered update is refused", False)
+except RuntimeError:
+    check("tampered update is refused", True)
 
 print("\nALL PASSED" if ok_all else "\nSOME FAILED")
 sys.exit(0 if ok_all else 1)

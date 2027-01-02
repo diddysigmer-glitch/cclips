@@ -4,10 +4,10 @@ from __future__ import annotations
 import shutil
 from pathlib import Path
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QColor, QGuiApplication, QKeySequence
 from PySide6.QtWidgets import (QColorDialog, QComboBox, QFileDialog, QFrame, QHBoxLayout, QKeySequenceEdit,
-                               QLabel, QLineEdit, QListWidget, QSlider, QStackedWidget,
+                               QLabel, QLineEdit, QListWidget, QStackedWidget,
                                QVBoxLayout, QWidget)
 
 from . import core, theme
@@ -26,6 +26,11 @@ def from_seq(q: QKeySequenceEdit) -> str:
 def _mmss(v):
     v = int(v)
     return f"{v // 60}m {v % 60:02d}s" if v >= 60 else f"{v} s"
+
+
+def _qual(v):
+    v = int(v)
+    return f"{v}  " + ("Maximum" if v <= 16 else "Very high" if v <= 19 else "High" if v <= 23 else "Medium" if v <= 27 else "Low")
 
 
 CATS = ["Behaviour", "Capture", "Audio", "Hotkeys", "Storage", "Performance", "Appearance", "Updates and ffmpeg"]
@@ -95,9 +100,12 @@ class SettingsPage(QWidget):
         polish(self)
 
         bar = QHBoxLayout()
-        self.saved = muted("")
+        self.saved = muted("Changes are saved and applied automatically.")
         bar.addWidget(self.saved, 1)
-        bar.addWidget(button("Save and apply", "primary", self.save))
+        self._later = QTimer(self)
+        self._later.setSingleShot(True)
+        self._later.setInterval(450)
+        self._later.timeout.connect(self.save)
         outer.addLayout(bar)
         self.cats.setCurrentRow(0)
         self.load_devices()
@@ -107,10 +115,36 @@ class SettingsPage(QWidget):
         self._rate_changed()
         self._name_preview()
         self.refresh_cache()
+        self._watch()
+
+    def _watch(self):
+        """Every control saves by itself: no button to forget. Programmatic changes do not trigger it."""
+        for w in self.stack.findChildren(Switch):
+            w.toggled.connect(self.touch)
+        for w in self.stack.findChildren(Seg):
+            w.changed.connect(self.touch)
+        for w in self.stack.findChildren(SliderField):
+            w.valueChanged.connect(self.touch)
+        for w in self.stack.findChildren(QComboBox):
+            w is not self.theme and w.activated.connect(self.touch)
+        for w in (self.clips_dir, self.rec_dir, self.shot_dir, self.buf_dir, self.name_t):
+            w.editingFinished.connect(self.touch)
+        for w in (self.hk_clip, self.hk_rec, self.hk_shot):
+            w.editingFinished.connect(self.touch)
+
+    def touch(self, *_):
+        self.saved.setText("Saving...")
+        self._later.start()
+
+    def flush(self):
+        """Save a change that is still waiting (leaving the page, quitting)."""
+        if self._later.isActive():
+            self._later.stop()
+            self.save()
 
     # ------------------------------------------------------------------ building blocks
     def section(self, cat: int, text: str):
-        l = QLabel("\u25cf  " + text)
+        l = QLabel(text)
         l.setObjectName("sect")
         self.cols[cat].addSpacing(10)
         self.cols[cat].addWidget(l)
@@ -163,6 +197,7 @@ class SettingsPage(QWidget):
         d = QFileDialog.getExistingDirectory(self, "Choose a folder", edit.text() or str(Path.home()))
         if d:
             edit.setText(d)
+            self.touch()
 
     def _open(self, e: QLineEdit):
         if e.text().strip():
@@ -202,17 +237,28 @@ class SettingsPage(QWidget):
         self.win_start = Switch()
         self.win_start.setChecked(bool(s["start_with_windows"]))
         self.row(0, "Start with Windows", self.win_start, "Opens cclips when you sign in to Windows. Windows only.", "boot login startup")
-        self.section(0, "When a clip is saved")
+        self.section(0, "Notifications")
         self.popup = Switch()
         self.popup.setChecked(bool(s["clip_popup"]))
-        self.row(0, "Show the cclips logo", self.popup, "A small logo flashes in a screen corner so you know the clip saved, even in a fullscreen game.", "popup notification logo saved clip")
-        self.popup_ms = SliderField(500, 3000, int(s["popup_ms"]), 100, width=200, fmt=lambda v: f"{v / 1000:.1f} s")
-        self.row(0, "Logo time on screen", self.popup_ms, "", "popup notification duration")
+        self.row(0, "On-screen notifications", self.popup, "A card slides in over your game when a clip or recording is saved, a recording starts, or something needs you. It cannot show over true exclusive fullscreen.", "popup notification logo saved clip mascot")
+        self.notify_hidden = Switch()
+        self.notify_hidden.setChecked(bool(s["notify_hidden"]))
+        self.row(0, "Keep them out of clips", self.notify_hidden, "You see notifications, your clips do not. Needs Windows 10 version 2004 or newer.", "popup notification hide capture")
+        self.rec_badge = Switch()
+        self.rec_badge.setChecked(bool(s["rec_badge"]))
+        self.row(0, "Recording timer", self.rec_badge, "A small red timer on screen while a recording runs.", "rec badge indicator")
+        self.popup_ms = SliderField(1000, 6000, int(s["popup_ms"]), 100, width=240, fmt=lambda v: f"{v / 1000:.1f} s")
+        self.row(0, "Time on screen", self.popup_ms, "", "popup notification duration")
         self.popup_corner = QComboBox()
         for label, v in (("Top right", "top-right"), ("Top left", "top-left"), ("Bottom right", "bottom-right"), ("Bottom left", "bottom-left")):
             self.popup_corner.addItem(label, v)
         self.popup_corner.setCurrentIndex(max(self.popup_corner.findData(s["popup_corner"]), 0))
-        self.row(0, "Logo position", self.popup_corner, "", "popup notification corner")
+        w = QWidget()
+        h = QHBoxLayout(w)
+        h.setContentsMargins(0, 0, 0, 0)
+        h.addWidget(self.popup_corner)
+        h.addWidget(button("Show me", None, lambda: (self.flush(), self.ctx.action.emit("test_popup"))))
+        self.row(0, "Position", w, "", "popup notification corner test")
         self.section(0, "Auto-fix")
         self.fix_clips = Switch()
         self.fix_clips.setChecked(s["autofix_clips"])
@@ -263,9 +309,9 @@ class SettingsPage(QWidget):
         self.rate = Seg([("Constant quality", "crf"), ("Bitrate", "bitrate")], s["rate_control"])
         self.rate.changed.connect(lambda *_: self._rate_changed())
         self.row(1, "Rate control", self.rate, "", "bitrate quality crf")
-        self.quality = SliderField(14, 32, int(s["quality"]))
-        self.row(1, "Quality (lower = better)", self.quality, "18 to 23 is the useful range.", "crf cq")
-        self.kbps = SliderField(1000, 120000, int(s["video_kbps"]), 500, suffix=" kb/s", width=260)
+        self.quality = SliderField(14, 32, int(s["quality"]), width=260, fmt=_qual)
+        self.row(1, "Quality", self.quality, "Lower numbers look better and make bigger files. 18 is hard to tell from the game itself.", "crf cq")
+        self.kbps = SliderField(1000, 120000, int(s["video_kbps"]), 500, suffix=" kb/s", width=260, curve=2)
         self.row(1, "Video bitrate", self.kbps, "Constant bitrate. 8000 to 20000 suits most games; higher uses more disk.", "bitrate kbps constant")
         self.fmt = Seg([("MP4", "mp4"), ("MKV", "mkv")], s["clip_format"])
         self.row(1, "Saved clip format", self.fmt, "MP4 plays everywhere. MKV survives a crash better.", "mp4 mkv container")
@@ -282,8 +328,11 @@ class SettingsPage(QWidget):
         self.row(1, "Copy to the clipboard", self.shot_clip, "", "screenshot clipboard")
 
         self.section(1, "Instant replay")
-        self.replay = SliderField(10, 600, int(s["buffer_seconds"]), 5, width=280, fmt=_mmss)
+        self.replay = SliderField(10, 600, int(s["buffer_seconds"]), 5, width=280, fmt=_mmss, curve=2)
         self.row(1, "Replay length", self.replay, "How far back a saved clip reaches. Longer replays use more disk space while they run.", "buffer seconds minutes length")
+        self.fresh = Switch()
+        self.fresh.setChecked(bool(s["fresh_clips"]))
+        self.row(1, "Never repeat footage", self.fresh, "If you clip twice in a row, the second clip starts where the first one ended instead of overlapping it.", "fresh new overlap duplicate")
         self.seg_len = Seg([("1s", 1), ("2s", 2), ("4s", 4)], int(s["segment_len"]))
         self.row(1, "Segment length", self.seg_len, "Shorter segments save closer to the moment you press the hotkey. 1s is best for most PCs.", "segment")
         self.note(1, "Fullscreen games: use Whole screen with Desktop Duplication. Single window capture does not include the overlays.")
@@ -465,13 +514,13 @@ class SettingsPage(QWidget):
         self.row(5, "Hold heavy jobs while recording", self.hold_jobs, "Exports and compressions wait until you stop, so they never compete with your game.", "record pause queue")
         self.section(5, "Keeping games smooth")
         self.rec_prio = QComboBox()
-        for label, v in (("Normal (recommended)", "normal"), ("Above normal", "above")):
+        for label, v in (("Automatic (recommended)", "auto"), ("Normal", "normal"), ("Above normal", "above")):
             self.rec_prio.addItem(label, v)
         self.rec_prio.setCurrentIndex(max(self.rec_prio.findData(s["recorder_prio"]), 0))
         self.gpu = Switch()
         self.gpu.setChecked(bool(s.get("prefer_gpu", True)))
         self.row(5, "Use graphics card to record", self.gpu, "Encodes on NVENC / AMF / QuickSync when one works, so the CPU stays free for the game. This is the biggest fix for stutter.", "gpu nvenc stutter lag encoder")
-        self.row(5, "Recorder priority", self.rec_prio, "Normal keeps the recorder from being starved while the game uses the CPU, which is what causes stutter in clips.", "cpu stutter lag fps priority")
+        self.row(5, "Recorder priority", self.rec_prio, "Automatic puts the recorder ahead of the game only when the graphics card does the encoding, so it is never starved and costs almost nothing.", "cpu stutter lag fps priority")
         self.job_prio = QComboBox()
         for label, v in (("Lowest (background)", "idle"), ("Below normal (recommended)", "below"), ("Normal", "normal")):
             self.job_prio.addItem(label, v)
@@ -584,6 +633,7 @@ class SettingsPage(QWidget):
             desk = names[0] if names else ""
         desk and self.desk.setCurrentIndex(max(self.desk.findData(desk), 0))
         mic and self.mic.setCurrentIndex(max(self.mic.findData(mic), 0))
+        self.touch()
         self.ctx.toast(f"System audio: {self.desk.currentText().split('   ')[0] if desk else 'none found'}   Mic: {self.mic.currentText().split('   ')[0] if mic else 'none found'}")
 
     def _theme(self, name):
@@ -621,7 +671,8 @@ class SettingsPage(QWidget):
 
     def collect(self):
         s = self.ctx.settings
-        s["output_dir"], s["recordings_dir"] = self.clips_dir.text().strip(), self.rec_dir.text().strip()
+        s["output_dir"] = self.clips_dir.text().strip() or core.DEFAULTS["output_dir"]
+        s["recordings_dir"] = self.rec_dir.text().strip() or core.DEFAULTS["recordings_dir"]
         s["screenshots_dir"], s["buffer_dir"] = self.shot_dir.text().strip(), self.buf_dir.text().strip()
         s["start_buffer_on_launch"], s["minimize_to_tray"] = self.auto_start.isChecked(), self.tray.isChecked()
         s["start_with_windows"] = self.win_start.isChecked()
@@ -641,6 +692,8 @@ class SettingsPage(QWidget):
         s["shot_area"], s["shot_clipboard"] = self.shot_area.isChecked(), self.shot_clip.isChecked()
         s["hold_record"], s["hold_ms"] = self.hold.isChecked(), self.hold_ms.value()
         s["clip_popup"], s["popup_ms"], s["popup_corner"] = self.popup.isChecked(), self.popup_ms.value(), self.popup_corner.currentData()
+        s["notify_hidden"], s["rec_badge"] = self.notify_hidden.isChecked(), self.rec_badge.isChecked()
+        s["fresh_clips"] = self.fresh.isChecked()
         s["prefer_gpu"] = self.gpu.isChecked()
         s["recorder_prio"], s["job_priority"], s["job_threads"] = self.rec_prio.currentData(), self.job_prio.currentData(), self.job_threads.value()
         s["auto_install_updates"] = self.auto_inst.isChecked()
@@ -671,7 +724,6 @@ class SettingsPage(QWidget):
             err and self.ctx.log("Settings", f"Start with Windows: {err}")
         self.saved.setText("Saved.")
         self.ctx.settingsChanged.emit()
-        self.ctx.toast("Settings saved.")
 
     def reload_from_settings(self):
         """After auto-fix changed encoder/devices."""

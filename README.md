@@ -2,6 +2,30 @@
 
 Replay-buffer clipping, a built-in editor, a target-size compressor and one-click share links, all on top of ffmpeg.
 
+![cclips mascot](assets/mascot.png)
+
+## What's new in 1.3.0
+**Smoother clips**
+- Fixed a 13 to 27 ms hitch once a second in every saved clip. The buffer's pieces are now joined as one continuous stream, so every frame keeps its exact time.
+- NVIDIA: the picture goes from capture to the encoder without leaving the graphics card. If that is not possible cclips uses the standard path by itself.
+- Better default quality (18), better NVENC preset, correct BT.709 colours.
+- Alt-tabbing a few times no longer switches you to the slow GDI capture for good.
+
+**Always fresh clips**
+- A dead capture is noticed after about 4 seconds by counting real frames. A picture that is stuck while the screen moves is noticed too. Both restart the capture.
+- cclips refuses to save old footage as a new clip, and clips now end at the key press.
+- Optional: *Never repeat footage* (Settings > Capture).
+
+**Recordings cannot get lost**
+- Turning replay off, quitting, a full disk, a capture crash or cclips being killed: the recording is saved, or rescued at the next start. After a crash the recording carries on by itself in a second file.
+- A replay buffer folder you choose is never emptied. cclips only works in its own `cclips_buffer` folder inside it.
+
+**New look**
+- New theme, home screen, icons, clip grid and mascot.
+- Sliders: click or drag anywhere. Settings save and apply by themselves.
+- New notifications for clips, recordings, screenshots and problems, plus a REC timer. They are kept out of your recordings (Windows 10 2004+).
+- HEVC recordings stay HEVC. Updates are checked against GitHub's SHA-256 before installing, and cclips opens again after updating.
+
 ## What's new in 1.2.3
 - Freeze watchdog: if the capture freezes (alt-tab, resolution or display change, driver hiccup) cclips notices within about 8 seconds, restarts it and starts a fresh buffer, so clips never contain stuck footage.
 - If the capture keeps freezing, cclips switches to a steadier one on its own (Desktop Duplication, then GDI; then CPU encoding, then 30 fps) and logs it on the Errors page.
@@ -42,7 +66,7 @@ Replay-buffer clipping, a built-in editor, a target-size compressor and one-clic
 - **Settings > Audio**: pick *Desktop audio* and *Microphone*, or press Auto-detect.
   Desktop audio needs a loopback device. Easiest: Windows Sound settings > Recording > right-click > Show disabled devices > enable **Stereo Mix**.
   No Stereo Mix on your PC? Install *virtual-audio-capturer* or *VB-Cable* and pick it. They are recorded as two tracks, so you balance them in the editor.
-- **Settings > Capture**: *Whole display* + *Desktop Duplication* records fullscreen and borderless games. *Single game window* records one window only.
+- **Settings > Capture**: *Whole display* + *Desktop Duplication* records fullscreen and borderless games. *One window* records one window only.
   Use NVENC / AMF / QuickSync to keep games smooth. If a GPU encoder or capture method fails, auto-fix switches to a working one.
 - **Settings > Storage** sets where clips go. **Settings > Behaviour** has "start the replay buffer when cclips opens" and "start with Windows".
 - Hotkeys (changeable): **F9** saves the last N seconds, **F10** starts/stops a full recording, **F11** takes a screenshot.
@@ -80,7 +104,7 @@ Checks: damaged/truncated files, index at the end of the file, non-H.264 video, 
 Repairs are verified before they replace the original; originals go to a hidden `.cclips_backup` folder. New clips are checked and repaired automatically (switch off on the Errors page). Recorder problems (missing audio device, GPU encoder or capture method failing) are repaired by falling back and are logged in the Event log.
 
 ## Overlays
-A transparent click-through window on top of your game, so it is recorded with **Whole display** capture. It is not recorded with *Single game window* capture, nor in true exclusive fullscreen; use borderless fullscreen for those games.
+A transparent click-through window on top of your game, so it is recorded with **Whole display** capture. It is not recorded with *One window* capture, nor in true exclusive fullscreen; use borderless fullscreen for those games.
 Controller support is Xbox-compatible (XInput). PlayStation/Switch pads work through Steam Input or DS4Windows.
 Combos: name + comma-separated sequence + time window, e.g. `DOWN,RIGHT,A` or `LMB,LMB,RMB`. `CTRL+C` is a chord. Arrows and D-pad share tokens.
 
@@ -93,8 +117,8 @@ Set the source in Settings > Updates: a GitHub `owner/repo` (uses the latest Rel
 Links are public to anyone who has them and cannot be deleted from cclips. Hosts are free third-party services (Litterbox: temporary, up to 1 GB; Catbox: permanent, up to 200 MB). Don't share clips showing private info. You are asked to confirm before the first upload.
 
 ## Files
-Settings, logs, thumbnails: `%APPDATA%\cclips`. Clips: `Videos\cclips` unless changed. `python selftest.py` runs a headless engine test with synthetic video.
+Settings, logs, thumbnails: `%APPDATA%\cclips`. Clips: `Videos\cclips` unless changed. `python selftest.py` tests the engine and `python uitest.py` the window, both with synthetic video.
 
 ## Publishing updates automatically (GitHub Actions)
 Push a tag and GitHub builds the installer and makes the release:
-`git tag v1.2.1` then `git push origin v1.2.1`. The workflow is in `.github/workflows/release.yml`.
+`git tag v1.3.0` then `git push origin v1.3.0`. The workflow is in `.github/workflows/release.yml`.

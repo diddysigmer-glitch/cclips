@@ -9,7 +9,7 @@ from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QProgressBar, QVBoxLa
 
 from . import core, theme
 from .jobs import QJob
-from .ui_common import Ctx, button, muted, SmoothScrollArea
+from .ui_common import Ctx, Empty, button, muted, SmoothScrollArea
 
 STATUS = {"queued": "Waiting", "running": "Working", "done": "Done", "failed": "Failed", "cancelled": "Cancelled"}
 
@@ -85,7 +85,7 @@ class JobList(QWidget):
         self.lay = QVBoxLayout(self)
         self.lay.setContentsMargins(0, 0, 0, 0)
         self.lay.setSpacing(8)
-        self.empty = muted(empty)
+        self.empty = muted(empty) if compact else Empty("Nothing in the queue", empty)
         self.lay.addWidget(self.empty)
         self.lay.addStretch(1)
         ctx.jobs.changed.connect(self.sync)
@@ -120,5 +120,5 @@ class QueuePage(QWidget):
         sc = SmoothScrollArea()
         sc.setWidgetResizable(True)
         sc.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-        sc.setWidget(JobList(ctx, empty="No jobs yet. Exports and compressions will show up here."))
+        sc.setWidget(JobList(ctx, empty="Exports and compressions will show up here."))
         lay.addWidget(sc, 1)

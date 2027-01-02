@@ -7,13 +7,13 @@ import time
 
 from PySide6.QtCore import (QEasingCurve, QEvent, QObject, QPointF, QPropertyAnimation, QRect, QRectF, QSize, Qt, QThread,
                             QTimer, QVariantAnimation, Signal)
-from PySide6.QtGui import QColor, QFontMetrics, QPainter, QPen, QPolygonF
+from PySide6.QtGui import QColor, QFontMetrics, QPainter, QPainterPath, QPen, QPixmap, QPolygonF
 from PySide6.QtWidgets import (QAbstractScrollArea, QApplication, QButtonGroup, QCheckBox, QComboBox, QFrame,
                                QGraphicsOpacityEffect, QHBoxLayout, QLabel, QPushButton, QScrollArea, QSizePolicy,
                                QSlider, QToolButton, QVBoxLayout, QWidget)
 
-from . import theme
-from .core import Settings, Tools, data_dir, fmt_time
+from . import icons, theme
+from .core import Settings, Tools, asset, fmt_time
 from .export import Cancelled
 
 
@@ -119,11 +119,67 @@ def button(text, kind=None, cb=None, tip=None) -> QPushButton:
     return b
 
 
+def rounded(pm: QPixmap, w: int, h: int, r: int = 12, badge: str = "", tag: str = "") -> QPixmap:
+    """Picture cropped to fill w x h with round corners, plus an optional length badge (bottom right) and tag (top left)."""
+    k = 2
+    out = QPixmap(w * k, h * k)
+    out.fill(Qt.transparent)
+    p = QPainter(out)
+    p.setRenderHints(QPainter.Antialiasing | QPainter.SmoothPixmapTransform)
+    p.scale(k, k)
+    path = QPainterPath()
+    path.addRoundedRect(QRectF(0, 0, w, h), r, r)
+    p.setClipPath(path)
+    t = theme.current
+    p.fillRect(QRectF(0, 0, w, h), QColor(t["panel2"] if pm.isNull() else "#000000"))
+    if pm.isNull():
+        p.drawPixmap(int(w / 2 - 14), int(h / 2 - 14), icons.pixmap("clips", t["faint"], 28))
+    else:
+        s = pm.scaled(w * k, h * k, Qt.KeepAspectRatioByExpanding, Qt.SmoothTransformation)
+        p.drawPixmap(QRectF(0, 0, w, h), s, QRectF((s.width() - w * k) / 2, (s.height() - h * k) / 2, w * k, h * k))
+    f = p.font()
+    f.setPixelSize(11)
+    f.setBold(True)
+    p.setFont(f)
+    for text, right, col in ((badge, True, QColor(0, 0, 0, 185)), (tag, False, QColor("#e5283c"))):
+        if text:
+            bw = p.fontMetrics().horizontalAdvance(text) + 12
+            b = QRectF(w - bw - 7, h - 26, bw, 19) if right else QRectF(7, 7, bw, 19)
+            p.setPen(Qt.NoPen)
+            p.setBrush(col)
+            p.drawRoundedRect(b, 6, 6)
+            p.setPen(QColor("#ffffff"))
+            p.drawText(b, Qt.AlignCenter, text)
+    p.end()
+    out.setDevicePixelRatio(k)
+    return out
+
+
 def muted(text: str, wrap=True) -> QLabel:
     l = QLabel(text)
     l.setProperty("muted", True)
     l.setWordWrap(wrap)
     return l
+
+
+class Empty(QWidget):
+    """Shown where a list would be: the mascot, a headline and what to do next."""
+
+    def __init__(self, title: str, text: str):
+        super().__init__()
+        lay = QVBoxLayout(self)
+        lay.setSpacing(6)
+        lay.addStretch(2)
+        pic = QLabel()
+        f = asset("mascot_head.png")
+        f.exists() and pic.setPixmap(rounded(QPixmap(str(f)), 132, 132, 66))
+        t = QLabel(title)
+        t.setStyleSheet("font-size:18px; font-weight:700;")
+        for w in (pic, t, muted(text)):
+            w.setAlignment(Qt.AlignCenter)
+            lay.addWidget(w)
+            w is pic and lay.addSpacing(8)
+        lay.addStretch(3)
 
 
 def h2(text: str) -> QLabel:
@@ -182,13 +238,18 @@ class Tile(QFrame):
     """Clickable action tile with a title and a one-line hint."""
     clicked = Signal()
 
-    def __init__(self, title: str, hint: str, cb=None):
+    def __init__(self, title: str, hint: str, cb=None, icon: str = ""):
         super().__init__()
         self.setObjectName("tile")
         self.setCursor(Qt.PointingHandCursor)
+        self.icon = icon
         lay = QVBoxLayout(self)
-        lay.setContentsMargins(16, 12, 16, 12)
+        lay.setContentsMargins(16, 14, 16, 14)
         lay.setSpacing(2)
+        self.ic = QLabel()
+        if icon:
+            lay.addWidget(self.ic)
+            lay.addSpacing(6)
         self.t = QLabel(title)
         self.t.setStyleSheet("font-weight:700; font-size:14px;")
         self.h = QLabel(hint)
@@ -202,6 +263,9 @@ class Tile(QFrame):
     def set_text(self, title=None, hint=None):
         title is not None and self.t.setText(title)
         hint is not None and self.h.setText(hint)
+
+    def retheme(self):
+        self.icon and self.ic.setPixmap(icons.pixmap(self.icon, theme.current["accent"], 24))
 
     def set_off(self, off: bool):
         self.setProperty("off", off)
@@ -399,25 +463,88 @@ class Switch(QCheckBox):
             p.drawText(area, int(Qt.AlignVCenter | Qt.AlignLeft | Qt.TextWordWrap), self.text())
 
 
+class Slider(QSlider):
+    """Horizontal slider you can click or grab anywhere: the handle jumps to the mouse and follows it."""
+    jumped = Signal(int)
+    R = 8.0             # handle radius
+
+    def __init__(self, orientation=Qt.Horizontal, parent=None):
+        super().__init__(Qt.Horizontal, parent)
+        self.setMinimumHeight(26)
+        self.setCursor(Qt.PointingHandCursor)
+        self.setMouseTracking(True)
+        self.setAttribute(Qt.WA_Hover)
+
+    def _at(self, x: float) -> int:
+        span = max(self.width() - 2 * self.R - 2, 1.0)
+        f = min(max((x - self.R - 1) / span, 0.0), 1.0)
+        return int(round(self.minimum() + f * (self.maximum() - self.minimum())))
+
+    def _go(self, e):
+        v = self._at(e.position().x())
+        self.setValue(v)
+        self.jumped.emit(v)
+        e.accept()
+
+    def mousePressEvent(self, e):
+        if e.button() != Qt.LeftButton:
+            e.ignore()
+            return
+        self.setSliderDown(True)
+        self._go(e)
+
+    def mouseMoveEvent(self, e):
+        if self.isSliderDown() and e.buttons() & Qt.LeftButton:
+            self._go(e)
+
+    def mouseReleaseEvent(self, e):
+        if self.isSliderDown():
+            self.setSliderDown(False)
+            self.update()
+            e.accept()
+
+    def paintEvent(self, _):
+        t = theme.current
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        on, cy, r = self.isEnabled(), self.height() / 2, self.R
+        n = max(self.maximum() - self.minimum(), 1)
+        x = r + 1 + (self.value() - self.minimum()) / n * (self.width() - 2 * r - 2)
+        p.setPen(Qt.NoPen)
+        p.setBrush(QColor(t["border"] if on else t["panel2"]))
+        p.drawRoundedRect(QRectF(1, cy - 2.5, self.width() - 2, 5), 2.5, 2.5)
+        col = QColor(t["accent"] if on else t["faint"])
+        p.setBrush(col)
+        p.drawRoundedRect(QRectF(1, cy - 2.5, max(x - 1, 5), 5), 2.5, 2.5)
+        if on and (self.underMouse() or self.isSliderDown() or self.hasFocus()):
+            halo = QColor(col)
+            halo.setAlpha(55)
+            p.setBrush(halo)
+            p.drawEllipse(QPointF(x, cy), r + 4, r + 4)
+        p.setBrush(QColor("#ffffff") if on else QColor(t["muted"]))
+        p.drawEllipse(QPointF(x, cy), r, r)
+        p.setBrush(col)
+        p.drawEllipse(QPointF(x, cy), 3.2, 3.2)
+
+
 class SliderField(QWidget):
     """Slider with a value box on the right. Replaces number spin boxes: you drag, you never type."""
     valueChanged = Signal(object)
 
-    def __init__(self, lo=0, hi=100, value=None, step=1, suffix="", decimals=0, width=230, zero_text="", fmt=None, parent=None):
+    def __init__(self, lo=0, hi=100, value=None, step=1, suffix="", decimals=0, width=230, zero_text="", fmt=None, parent=None, curve=1.0):
         super().__init__(parent)
-        self._fmt = fmt
+        self._fmt, self._curve = fmt, curve       # curve > 1: finer control at the low end of a big range
         self._lo, self._hi, self._step, self._suffix, self._dec, self._zero = lo, hi, step, suffix, decimals, zero_text
         self._v = lo if value is None else value
         lay = QHBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(10)
-        self.slider = QSlider(Qt.Horizontal)
+        self.slider = Slider()
         tame(self.slider)
         if width:
             self.slider.setFixedWidth(width)
         else:
             self.slider.setMinimumWidth(120)
-        self.slider.setMinimumHeight(24)
         self.box = QLabel()
         self.box.setObjectName("valbox")
         self.box.setAlignment(Qt.AlignCenter)
@@ -473,9 +600,13 @@ class SliderField(QWidget):
 
     def _sync(self):
         n = max(int(round((self._hi - self._lo) / self._step)), 1)
+        pos = (self._v - self._lo) / self._step
+        if self._curve != 1:
+            n, pos = 1000, 1000 * max((self._v - self._lo) / max(self._hi - self._lo, 1e-9), 0.0) ** (1 / self._curve)
         self.slider.blockSignals(True)
         self.slider.setRange(0, n)
-        self.slider.setValue(int(round((self._v - self._lo) / self._step)))
+        self.slider.setPageStep(max(n // 10, 1))
+        self.slider.setValue(int(round(pos)))
         self.slider.blockSignals(False)
         fm = QFontMetrics(self.font())
         wmax = max(fm.horizontalAdvance(self._text(x)) for x in (self._lo, self._hi, self._lo + (self._hi - self._lo) * 0.5))
@@ -484,6 +615,8 @@ class SliderField(QWidget):
 
     def _moved(self, i):
         v = self._lo + i * self._step
+        if self._curve != 1:
+            v = self._lo + round((self._hi - self._lo) * (i / 1000) ** self._curve / self._step) * self._step
         v = min(v, self._hi)
         if abs(v - self._v) > 1e-9:
             self._v = v
@@ -535,6 +668,23 @@ class SmoothScrollArea(QScrollArea):
         super().__init__(*a)
         self.setFrameShape(QFrame.NoFrame)
         smooth(self)
+        self._minw = 0
+
+    def fit_width(self, least: int):
+        """A side panel that is always wide enough for its content, whatever the font or display scaling."""
+        self._minw = least
+        self.setFixedWidth(least)
+
+    def _fit(self):
+        if self._minw and self.widget():
+            need = max(self._minw, self.widget().minimumSizeHint().width() + 14)
+            need != self.width() and self.setFixedWidth(min(need, 620))
+
+    def event(self, e):
+        r = super().event(e)
+        if e.type() in (QEvent.Show, QEvent.LayoutRequest, QEvent.StyleChange):
+            self._fit()
+        return r
 
 
 class WheelGuard(QObject):

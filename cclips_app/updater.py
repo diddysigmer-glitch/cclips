@@ -2,10 +2,10 @@
 version.json manifest: {"version": "1.2.0", "url": "https://...", "notes": "..."}"""
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -59,14 +59,16 @@ def check(source: str, timeout: float = 10.0) -> dict:
         latest, page = data["tag_name"], data.get("html_url", "")
         assets = data.get("assets") or []
         dl = pick_asset(assets) or page
+        digest = next((str(a.get("digest") or "") for a in assets if a.get("browser_download_url") == dl), "")
         notes = (data.get("body") or "")[:600]
     else:                                       # manifest
         latest = str(data.get("version", ""))
         dl, notes = data.get("url", ""), str(data.get("notes", ""))[:600]
+        digest = str(data.get("digest", ""))
     if not latest:
         raise RuntimeError("The update source did not list a version.")
     return dict(current=VERSION, latest=latest.lstrip("vV"), newer=parse_version(latest) > parse_version(VERSION),
-                url=dl, notes=notes)
+                url=dl, notes=notes, digest=digest)
 
 
 # --------------------------------------------------------------------------- installing
@@ -97,7 +99,7 @@ def _safe_extract(zpath: Path, dest: Path):
     with zipfile.ZipFile(zpath) as z:
         root = dest.resolve()
         for m in z.namelist():
-            if not str((dest / m).resolve()).startswith(str(root)):
+            if not (dest / m).resolve().is_relative_to(root):
                 raise RuntimeError("The update file contains an unsafe path.")
         z.extractall(dest)
 
@@ -108,13 +110,27 @@ def _content_root(d: Path) -> Path:
     return items[0] if len(items) == 1 and items[0].is_dir() else d
 
 
-def prepare(url: str, progress=None, cancel=None) -> dict:
+def verify(f: Path, digest: str) -> None:
+    """Compare with the SHA-256 GitHub lists for the file. Catches broken or swapped downloads."""
+    algo, _, want = (digest or "").partition(":")
+    if algo.lower() != "sha256" or not want:
+        return
+    h = hashlib.sha256()
+    with open(f, "rb") as src:
+        while chunk := src.read(1 << 20):
+            h.update(chunk)
+    if h.hexdigest() != want.strip().lower():
+        raise RuntimeError("The downloaded update does not match the release on GitHub, so it was not installed. Try again.")
+
+
+def prepare(url: str, progress=None, cancel=None, digest: str = "") -> dict:
     """Download the update and unpack it. Returns what launch() needs."""
     work = Path(tempfile.mkdtemp(prefix="cclips_update_"))
     kind = kind_of(url)
     if kind == "page":
         raise RuntimeError("This release has no installer or zip to install from inside the app.")
     f = download(url, work, progress, cancel)
+    verify(f, digest)
     if kind == "installer":
         return dict(kind="installer", path=str(f), work=str(work))
     ex = work / "files"
@@ -144,7 +160,7 @@ def write_script(prep: dict, pid: int, root: Path | None = None) -> Path:
         p = work / "apply_update.bat"
         quoted = " ".join(f'"{c}"' for c in cmd)
         p.write_text(
-            "@echo off\r\n"
+            "@echo off\r\nchcp 65001 >nul\r\n"
             f":wait\r\ntasklist /FI \"PID eq {pid}\" 2>nul | find \"{pid}\" >nul\r\n"
             "if not errorlevel 1 (timeout /t 1 /nobreak >nul & goto wait)\r\n"
             f'xcopy /E /Y /I /Q "{prep["src"]}\\*" "{root}\\" >nul\r\n'
@@ -165,7 +181,7 @@ def launch(prep: dict, pid: int | None = None, root: Path | None = None):
     """Start the installer / apply script detached. The caller must quit cclips right after."""
     pid = pid or os.getpid()
     if prep["kind"] == "installer":
-        cmd = [prep["path"], "/SILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/CLOSEAPPLICATIONS", "/RESTARTAPPLICATIONS"]
+        cmd = [prep["path"], "/SILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/CLOSEAPPLICATIONS"]
     else:
         sc = write_script(prep, pid, root)
         cmd = ["cmd", "/c", str(sc)] if IS_WIN else ["/bin/sh", str(sc)]

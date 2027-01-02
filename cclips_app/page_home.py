@@ -3,14 +3,96 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from PySide6.QtCore import QSize, Qt
-from PySide6.QtGui import QPixmap
+from PySide6.QtCore import QRectF, QSize, Qt
+from PySide6.QtGui import QColor, QFontMetrics, QLinearGradient, QPainter, QPainterPath, QPixmap, QRadialGradient
 from PySide6.QtWidgets import QFrame, QGridLayout, QHBoxLayout, QLabel, QVBoxLayout, QWidget
 
-from . import core
+from . import core, icons, theme
 from .page_clips import library, make_thumb
 from .page_queue import JobList
-from .ui_common import Ctx, Tile, button, card, h2, muted, SmoothScrollArea
+from .ui_common import Ctx, Tile, button, card, muted, rounded, SmoothScrollArea
+
+
+class Hero(QFrame):
+    """The banner: what cclips is doing right now, the three main buttons, and the mascot."""
+
+    def __init__(self, act):
+        super().__init__()
+        self.setFixedHeight(264)
+        self.live = ""                       # "" | "on" | "rec"
+        f = core.asset("mascot.png")
+        self.pm = QPixmap(str(f)) if f.exists() else QPixmap()
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(34, 30, 34, 30)
+        lay.setSpacing(6)
+        self.tag = QLabel("")
+        self.tag.setObjectName("live")
+        self.head = QLabel("")
+        self.head.setStyleSheet("font-size:34px; font-weight:800; color:#ffffff;")
+        self.sub = QLabel("")
+        self.sub.setStyleSheet("font-size:14px; color:rgba(255,255,255,0.72);")
+        lay.addWidget(self.tag)
+        lay.addWidget(self.head)
+        lay.addWidget(self.sub)
+        lay.addStretch(1)
+        row = QHBoxLayout()
+        row.setSpacing(10)
+        self.main = button("", "hero", lambda: act("save_clip" if self.live else "toggle_buffer"))
+        self.rec = button("", "glass", lambda: act("toggle_record"))
+        self.off = button("Turn replay off", "glass", lambda: act("toggle_buffer"))
+        for b in (self.main, self.rec, self.off):
+            b.setIconSize(QSize(18, 18))
+            row.addWidget(b)
+        row.addStretch(1)
+        lay.addLayout(row)
+        self._was = None
+
+    def set_state(self, on: bool, rec: bool, rec_time: str, secs: int, k_clip: str, k_rec: str):
+        now = (on, rec, rec_time, secs, k_clip, k_rec, theme.current["accent"])
+        if now == self._was:
+            return
+        self._was = now
+        self.live = "rec" if rec else "on" if on else ""
+        length = f"{secs // 60} min {secs % 60} s" if secs >= 60 and secs % 60 else f"{secs // 60} min" if secs >= 60 else f"{secs} s"
+        self.tag.setText(f"\u25cf  RECORDING  {rec_time}" if rec else "\u25cf  REPLAY IS ON" if on else "\u25cf  REPLAY IS OFF")
+        self.tag.setStyleSheet(f"color:{'#ff5d6c' if rec else theme.GOOD if on else 'rgba(255,255,255,0.55)'};")
+        self.head.setText("We're rolling." if rec else "Something good happen?" if on else "Ready to clip?")
+        self.sub.setText(f"Everything is being recorded. {k_rec} stops it and saves the file." if rec else
+                         f"Press {k_clip} in game to keep the last {length}." if on else
+                         f"Turn replay on, play, and press {k_clip} when something happens.")
+        oa = theme.current["on_accent"]
+        self.main.setText(f"Save clip   {k_clip}" if on else "Turn replay on")
+        self.main.setIcon(icons.icon("save" if on else "play", oa))
+        self.rec.setText(f"Stop recording   {k_rec}" if rec else f"Record   {k_rec}")
+        self.rec.setIcon(icons.icon("stop" if rec else "record", "#ffffff"))
+        self.off.setIcon(icons.icon("stop", "#ffffff"))
+        self.off.setVisible(on and not rec)
+        self.update()
+
+    def paintEvent(self, _):
+        t = theme.current
+        p = QPainter(self)
+        p.setRenderHints(QPainter.Antialiasing | QPainter.SmoothPixmapTransform)
+        r = QRectF(self.rect())
+        path = QPainterPath()
+        path.addRoundedRect(r, 24, 24)
+        p.setClipPath(path)
+        dark = "#0e0e11"
+        g = QLinearGradient(r.topLeft(), r.topRight())
+        g.setColorAt(0, QColor(theme.mix(dark, t["accent"], 0.10)))
+        g.setColorAt(1, QColor(theme.mix(dark, t["accent"], 0.34)))
+        p.fillRect(r, g)
+        glow = QRadialGradient(r.right() - 250, r.bottom() - 60, 380)
+        a = QColor(t["accent"])
+        a.setAlpha(150)
+        glow.setColorAt(0, a)
+        a.setAlpha(0)
+        glow.setColorAt(1, a)
+        p.fillRect(r, glow)
+        if not self.pm.isNull() and r.width() > 700:
+            h = r.height() * 1.20                     # sized so the chain and pendant are fully visible
+            w = h * self.pm.width() / self.pm.height()
+            p.drawPixmap(QRectF(r.right() - w - 10, 8, w, h), self.pm, QRectF(self.pm.rect()))
 
 
 class ClipCard(QFrame):
@@ -25,24 +107,25 @@ class ClipCard(QFrame):
         lay.setSpacing(4)
         self.thumb = QLabel()
         self.thumb.setFixedSize(194, 109)
-        self.thumb.setAlignment(Qt.AlignCenter)
-        self.thumb.setStyleSheet("background:#000; border-radius:8px;")
+        self.thumb.setPixmap(rounded(QPixmap(), 194, 109, 10))
         lay.addWidget(self.thumb)
-        name = QLabel(Path(item["path"]).name)
+        name = QLabel()
         name.setStyleSheet("font-weight:600;")
         name.setMaximumWidth(194)
-        fm = name.fontMetrics()
-        name.setText(fm.elidedText(Path(item["path"]).name, Qt.ElideMiddle, 190))
+        f = name.font()
+        f.setPixelSize(13)
+        f.setBold(True)
+        name.setText(QFontMetrics(f).elidedText(Path(item["path"]).stem, Qt.ElideRight, 186))
         lay.addWidget(name)
         import time
         ago = max(0, time.time() - item["mtime"])
         when = f"{int(ago // 60)} min ago" if ago < 3600 else f"{int(ago // 3600)} h ago" if ago < 86400 else f"{int(ago // 86400)} d ago"
         lay.addWidget(muted(f"{when}  \u00b7  {core.fmt_size(item['size'])}"))
 
-    def set_thumb(self, path: str):
+    def set_thumb(self, path: str, dur: float = 0):
         pm = QPixmap(path)
         if not pm.isNull():
-            self.thumb.setPixmap(pm.scaled(QSize(194, 109), Qt.KeepAspectRatio, Qt.SmoothTransformation))
+            self.thumb.setPixmap(rounded(pm, 194, 109, 10, core.fmt_time(dur) if dur else ""))
 
     def mouseReleaseEvent(self, e):
         if e.button() == Qt.LeftButton:
@@ -65,39 +148,31 @@ class HomePage(QWidget):
         col.setSpacing(14)
         sc.setWidget(holder)
 
-        head = QVBoxLayout()
-        t = QLabel("Ready to clip?")
-        t.setStyleSheet("font-size:22px; font-weight:800;")
-        head.addWidget(t)
-        head.addWidget(muted("Clip, edit and compress. Everything stays on this PC."))
-        col.addLayout(head)
-
         act = ctx.action.emit
-        self.t_buf = Tile("Start instant replay", "Keep the last moments ready to save", lambda: act("toggle_buffer"))
-        self.t_save = Tile("Save replay", "Turn instant replay on first", lambda: act("save_clip"))
-        self.t_rec = Tile("Record", "Desktop or game, with audio", lambda: act("toggle_record"))
-        self.t_shot = Tile("Screenshot", "PNG of your screen", lambda: act("screenshot"))
-        tiles = [self.t_buf, self.t_save, self.t_rec, self.t_shot,
-                 Tile("New edit", "Trim, split, text and export", lambda: act("new_edit")),
-                 Tile("Open project", "Browse .cclips projects", lambda: act("open_project")),
-                 Tile("Compress", "Hit a file size or quality", lambda: act("compress")),
-                 Tile("Open clips folder", "See your saved files", lambda: act("open_folder"))]
+        self.hero = Hero(act)
+        col.addWidget(self.hero)
+        self.tiles = [Tile("Screenshot", "Whole screen or an area", lambda: act("screenshot"), "camera"),
+                      Tile("New edit", "Trim, split, add text", lambda: act("new_edit"), "editor"),
+                      Tile("Compress", "Hit an exact file size", lambda: act("compress"), "compress"),
+                      Tile("Open project", "Pick up where you left off", lambda: act("open_project"), "project"),
+                      Tile("Clips folder", "See your saved files", lambda: act("open_folder"), "folder")]
         g = QGridLayout()
-        g.setSpacing(10)
-        for i, tl in enumerate(tiles):
-            g.addWidget(tl, i // 4, i % 4)
-        for c in range(4):
-            g.setColumnStretch(c, 1)
+        g.setSpacing(12)
+        for i, tl in enumerate(self.tiles):
+            g.addWidget(tl, 0, i)
+            g.setColumnStretch(i, 1)
         col.addLayout(g)
 
-        c, l = card("Recent clips")
+        c, l = card()
         top = QHBoxLayout()
-        top.addStretch(1)
+        t = QLabel("Recent clips")
+        t.setObjectName("h2")
+        top.addWidget(t, 1)
         top.addWidget(button("All clips", None, lambda: ctx.gotoPage.emit("clips")))
         l.addLayout(top)
         self.clips_row = QHBoxLayout()
         self.clips_row.setSpacing(10)
-        self.clips_empty = muted("No clips yet. Start instant replay and press your save hotkey.")
+        self.clips_empty = muted("No clips yet. Turn replay on and press your clip key in game.", wrap=False)
         self.clips_row.addWidget(self.clips_empty)
         self.clips_row.addStretch(1)
         l.addLayout(self.clips_row)
@@ -108,10 +183,12 @@ class HomePage(QWidget):
         c, l = card("Active jobs")
         l.addWidget(JobList(ctx, lambda j: j.status in ("queued", "running"), True, 4, "Nothing running."))
         l.addWidget(button("Open queue", None, lambda: ctx.gotoPage.emit("queue")))
+        l.addStretch(1)
         two.addWidget(c, 1)
         c, l = card("Recent exports")
         self.exports = QVBoxLayout()
         l.addLayout(self.exports)
+        l.addStretch(1)
         two.addWidget(c, 1)
         col.addLayout(two)
 
@@ -127,12 +204,16 @@ class HomePage(QWidget):
         self._cards: dict[str, ClipCard] = {}
 
     # ------------------------------------------------------------------ state from the main window
-    def set_state(self, buffer_on: bool, recording: bool, rec_text: str = ""):
-        self.t_buf.set_text("Stop instant replay" if buffer_on else "Start instant replay",
-                            "Replay is on, clips are ready" if buffer_on else "Keep the last moments ready to save")
-        self.t_save.set_text(hint="Save the last moments now" if buffer_on else "Turn instant replay on first")
-        self.t_save.set_off(not buffer_on)
-        self.t_rec.set_text("Stop recording" if recording else "Record", rec_text if recording else "Desktop or game, with audio")
+    def set_state(self, buffer_on: bool, recording: bool, rec_time: str = ""):
+        s = self.ctx.settings
+        clip, rec = s["hotkey"].upper(), s["record_hotkey"].upper()
+        if s["hold_record"]:
+            rec = f"Hold {clip}"
+        self.hero.set_state(buffer_on, recording, rec_time, int(s["buffer_seconds"]), clip, rec)
+
+    def retheme(self):
+        for t in self.tiles:
+            t.retheme()
 
     # ------------------------------------------------------------------ content
     def showEvent(self, e):
@@ -180,6 +261,6 @@ class HomePage(QWidget):
     def _thumb(self, m):
         if isinstance(m, dict) and m.get("thumb") and m["path"] in self._cards:
             try:
-                self._cards[m["path"]].set_thumb(m["thumb"])
+                self._cards[m["path"]].set_thumb(m["thumb"], m.get("duration") or 0)
             except RuntimeError:
                 pass

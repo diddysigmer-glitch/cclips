@@ -16,12 +16,12 @@ from PySide6.QtGui import QColor, QKeySequence, QPixmap, QShortcut
 from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer
 from PySide6.QtWidgets import (QColorDialog, QComboBox, QDialog, QFileDialog, QGridLayout,
                                QHBoxLayout, QHeaderView, QLabel, QLineEdit, QListWidget, QMessageBox, QProgressBar,
-                               QApplication, QScrollBar, QSlider, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
+                               QApplication, QScrollBar, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
 
 from . import core, theme
 from .export import Job, Layer, Track, make_plan, run_export
 from .preview import PreviewView
-from .ui_common import (Ctx, Seg, SliderField, SmoothScrollArea, Switch, Timeline, button, card, fit_combo, h2, muted,
+from .ui_common import (Ctx, Seg, Slider, SliderField, SmoothScrollArea, Switch, Timeline, button, card, h2, muted,
                         polish)
 
 PROJECT_EXT = ".cclips"
@@ -138,7 +138,7 @@ class EditorPage(QWidget):
         self.prev_track = QComboBox()
         self.prev_track.currentIndexChanged.connect(self._preview_track)
         tr.addWidget(self.prev_track)
-        self.vol = QSlider(Qt.Horizontal)
+        self.vol = Slider(Qt.Horizontal)
         self.vol.setRange(0, 100)
         self.vol.setValue(80)
         self.vol.setFixedWidth(90)
@@ -172,7 +172,7 @@ class EditorPage(QWidget):
         zr.addWidget(self.result_lbl)
         zr.addStretch(1)
         zr.addWidget(QLabel("Zoom"))
-        self.zoom = QSlider(Qt.Horizontal)
+        self.zoom = Slider(Qt.Horizontal)
         self.zoom.setRange(0, 100)
         self.zoom.setMinimumWidth(160)
         self.zoom.setMaximumWidth(260)
@@ -192,7 +192,7 @@ class EditorPage(QWidget):
         # ---------------- right: audio + export
         scroll = SmoothScrollArea()
         scroll.setWidgetResizable(True)
-        scroll.setFixedWidth(430)
+        scroll.fit_width(430)
         scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         holder = QWidget()
         right = QVBoxLayout(holder)
@@ -280,8 +280,7 @@ class EditorPage(QWidget):
         sr = QVBoxLayout(self.size_row)
         sr.setContentsMargins(0, 0, 0, 0)
         r1 = QHBoxLayout()
-        self.target = SliderField()
-        self.target.setRange(0.5, 2000)
+        self.target = SliderField(0.5, 2000, 10, 0.5, width=0, curve=3)
         self.target.setValue(10)
         self.target.setSuffix(" MB")
         self.target.setDecimals(1)
