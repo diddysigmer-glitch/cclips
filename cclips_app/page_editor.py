@@ -158,7 +158,7 @@ class EditorPage(QWidget):
         ed.setSpacing(8)
         for text, tip, fn, kind in (
                 ("\u2702  Split", "Cut the selected block at the playhead (S). Works on the video and on each audio lane.", self.split, "primary"),
-                ("Delete", "Delete the selected block (Del). A deleted video block closes up; a deleted audio block goes silent.", self.delete_seg, "danger"),
+                ("Delete", "Delete the selected block (Del or Backspace). A deleted video block closes up; a deleted audio block goes silent.", self.delete_seg, "danger"),
                 ("Marker", "Add or remove a marker at the playhead (M)", self.toggle_marker, None),
                 ("Set start", "Trim the selected block's start to the playhead (I)", self.set_in, None),
                 ("Set end", "Trim the selected block's end to the playhead (O)", self.set_out, None),
@@ -184,7 +184,7 @@ class EditorPage(QWidget):
         self.hbar = QScrollBar(Qt.Horizontal)
         self.hbar.valueChanged.connect(self._scrolled)
         left.addWidget(self.hbar)
-        left.addWidget(muted("Click a video or audio block to select it, then press S (or the scissors) to split it and Delete to remove it. "
+        left.addWidget(muted("Click a video or audio block to select it, then press S (or the scissors) to split it and Delete or Backspace to remove it. "
                              "A deleted audio block is silent in the export. Drag block edges to trim. Wheel zooms, Shift+wheel pans. "
                              "J / K / L scrub and play, M adds a marker."))
         root.addLayout(left, 1)
@@ -358,7 +358,7 @@ class EditorPage(QWidget):
         # ---------------- player wiring + shortcuts
         self.player.positionChanged.connect(self._pos)
         self.player.mediaStatusChanged.connect(self._media_status)
-        keys = (("Space", self.toggle_play), ("K", self.toggle_play), ("S", self.split), ("Delete", self.delete_seg),
+        keys = (("Space", self.toggle_play), ("K", self.toggle_play), ("S", self.split), ("Delete", self.delete_seg), ("Backspace", self.delete_seg),
                 ("Shift+Delete", self.delete_seg), ("I", self.set_in), ("O", self.set_out),
                 ("Left", lambda: self.step(-1)), ("Right", lambda: self.step(1)),
                 ("Shift+Left", lambda: self.step(-30)), ("Shift+Right", lambda: self.step(30)),
@@ -678,6 +678,7 @@ class EditorPage(QWidget):
     def _edited(self, *_):
         if not self.info:
             return
+        self.tl.update()                     # every edit shows at once
         n = len(self.tl.segs)
         self.result_lbl.setText(f"{n} segment{'s' if n != 1 else ''}  \u00b7  result {core.fmt_time(self.tl.kept(), ms=True)}")
         self.export_btn.setEnabled(n > 0 and not self.job_id)

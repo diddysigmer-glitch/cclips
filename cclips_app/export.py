@@ -126,7 +126,9 @@ def video_args(enc: str, vcodec: str, preset: str, mode: str, crf: int, kbps: fl
         if mode == "crf":
             a += ["-rc", "cqp", "-qp_i", str(crf), "-qp_p", str(crf), "-qp_b", str(crf)]
     if mode == "abr":
-        a += ["-b:v", f"{kbps:.0f}k", "-maxrate", f"{kbps * 1.25:.0f}k", "-bufsize", f"{kbps * 1.5:.0f}k"]
+        a += ["-b:v", f"{kbps:.0f}k"]
+        if enc not in ("libsvtav1", "libaom-av1"):          # SVT-AV1 refuses a peak limit together with an average bitrate
+            a += ["-maxrate", f"{kbps * 1.25:.0f}k", "-bufsize", f"{kbps * 1.5:.0f}k"]
     if vcodec == "hevc" and container == "mp4":
         a += ["-tag:v", "hvc1"]
     if not hw or vcodec != "av1":

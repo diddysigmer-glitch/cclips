@@ -12,7 +12,8 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 shots = Path(sys.argv[1]) if len(sys.argv) > 1 else None
 shots and shots.mkdir(parents=True, exist_ok=True)
 
-from PySide6.QtCore import QPoint, Qt  # noqa: E402
+from PySide6.QtCore import QPoint, QPointF, Qt  # noqa: E402
+from PySide6.QtGui import QWheelEvent  # noqa: E402
 from PySide6.QtTest import QTest  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
@@ -100,6 +101,42 @@ win.pages["settings"]._later.stop()
 win.pages["settings"].quality.setValue(18); win.pages["settings"].replay.setValue(10)
 win.pages["settings"]._later.stop()
 
+# ---- the mouse wheel scrolls, and never changes a setting
+def wheel(w, notches, n=1):
+    for _ in range(n):
+        c = QPointF(w.width() / 2, w.height() / 2)
+        app.sendEvent(w, QWheelEvent(c, QPointF(w.mapToGlobal(c.toPoint())), QPoint(0, 0), QPoint(0, int(120 * notches)), Qt.NoButton, Qt.NoModifier, Qt.NoScrollPhase, False))
+        wait(lambda: False, 0.012)
+
+
+from PySide6.QtWidgets import QComboBox  # noqa: E402
+win.goto("settings")
+st = win.pages["settings"]
+st.cats.setCurrentRow(1); wait(lambda: False, 0.3)
+area = st.stack.currentWidget(); bar = area.verticalScrollBar()
+before = (st.quality.value(), st.fps.value(), st.enc.currentIndex(), st.replay.value())
+st.quality.slider.setFocus(); bar.setValue(0)
+wheel(st.quality.slider, -1, 3); wait(lambda: False, 0.5); moved = bar.value()
+st.enc.setFocus(); wheel(st.enc, -1, 3); wait(lambda: False, 0.5)
+check("wheel over a slider or list you just clicked scrolls the page instead", bar.value() > moved > 100 and before == (st.quality.value(), st.fps.value(), st.enc.currentIndex(), st.replay.value()), f"{moved} then {bar.value()} of {bar.maximum()}")
+wheel(st.quality.slider, -1, 60); wait(lambda: bar.value() == bar.maximum(), 2); low = bar.value()
+wheel(st.quality.slider, 1, 60); wait(lambda: bar.value() == 0, 2)
+check("fast scrolling reaches both ends without sticking", low == bar.maximum() and bar.value() == 0, (low, bar.value()))
+win.goto("overlay"); wait(lambda: False, 0.3)
+pg = win.pages["overlay"]; outer = pg.preview
+while not hasattr(outer, "fit_width"):
+    outer = outer.parentWidget()
+ob = outer.verticalScrollBar(); ob.setValue(ob.maximum()); wait(lambda: False, 0.1)
+wheel(pg.table.viewport(), 1, 6); wait(lambda: False, 0.5)
+check("a list inside a page passes the wheel on when it is at its end", ob.value() < ob.maximum(), f"{ob.value()} of {ob.maximum()}")
+ob.setValue(0); wheel(pg.preview, -1, 2); wait(lambda: False, 0.02); ob.setValue(ob.maximum()); wait(lambda: False, 0.4)
+check("moving the scrollbar yourself always wins", ob.value() == ob.maximum())
+moves = [pg.move.isChecked()]
+for _ in range(4):
+    pg.move.click(); moves.append(s["overlay"]["mouse_move"] == pg.move.isChecked() == pg.preview.rd.cfg["mouse_move"])
+check("the mouse movement switch always reaches the preview", all(moves[1:]), moves)
+st._later.stop()
+
 # ---- settings apply by themselves, without emptying a running buffer when they do not have to
 win.goto("home")
 win.toggle_buffer()
@@ -139,7 +176,10 @@ win.save_clip()
 check("the notification is up the moment the key is pressed", sent and sent[0][0] == "busy" and win.popup.isVisible() and time.time() - t_key < 0.15, f"{(time.time() - t_key) * 1000:.0f} ms")
 check("clip saved and announced", wait(lambda: any(k == "clip" for k, *_ in sent), 15), sent[:1])
 shot("popup", win.popup)
+pend = Path(home) / "clips" / ".cclips_pending"
+check("a clip only shows up once its overlay is in", pend.is_dir() and not list(Path(home, "clips").glob("*.mp4")))
 check("the overlay is added to the clip by itself", wait(lambda: any(j.kind == "overlay" and j.status == "done" for j in win.ctx.jobs.jobs), 60), [(j.kind, j.status, j.message) for j in win.ctx.jobs.jobs])
+check("then the finished clip appears", wait(lambda: len(list(Path(home, "clips").glob("*.mp4"))) == 1 and not pend.exists(), 5) and any(x[1] == "Clip ready" for x in sent), [x[1] for x in sent])
 check("the overlay is never a window on the screen", not any("verlay" in type(x).__name__ and x.isVisible() and x is not win.pages["overlay"] for x in app.topLevelWidgets()))
 s["overlay"]["enabled"] = False
 win._key_down()
@@ -174,6 +214,22 @@ for key, _ in NAV:
             win.pages["clips"].list.setCurrentRow(0)
         if key == "editor":
             win.open_in_editor(str(sorted(Path(home, "clips").glob("*.mp4"))[0])); wait(lambda: False, 2.5)
+            ed, tl = win.pages["editor"], win.pages["editor"].tl
+            ed.tl.setFocus()
+            press_key = lambda k: next(x for x in ed._shortcuts if x.key().toString() == k).activated.emit()  # noqa: E731  (headless windows get no shortcuts)
+            ed.seek_to(4.0); wait(lambda: False, 0.3)
+            base = tl.grab().toImage(); paints = []
+            real_update, tl.update = tl.update, lambda *a: (paints.append(1), real_update())
+            press_key("S")
+            shown = bool(paints); tl.update = real_update
+            check("S splits and the timeline shows it at once", len(tl.segs) == 2 and shown and tl.grab().toImage() != base, tl.segs)
+            shot("editor_split")
+            press_key("Backspace")
+            check("Backspace deletes the selected block", len(tl.segs) == 1 and tl.segs[0][1] < 4.1, tl.segs)
+            ed.l_text.show(); ed.add_text(); ed.l_text.setFocus(); ed.l_text.setText("abc"); QTest.keyClick(ed.l_text, Qt.Key_Backspace); win.activateWindow(); wait(lambda: False, 0.1)
+            QApplication.focusWidget() is ed.l_text and press_key("Backspace")
+            check("but not while you type in a text box", ed.l_text.text() == "ab" and len(tl.segs) == 1)
+            ed.undo(); ed.undo(); ed.undo()
         shot(key)
 win.watch_clip(str(sorted(Path(home, "clips").glob("*.mp4"))[0])); wait(lambda: False, 0.8); shot("viewer")
 win.goto("home"); shot("home_clips")

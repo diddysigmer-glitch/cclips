@@ -242,6 +242,7 @@ class InputHub:
         self.keys: list = []
         self.demo = None
         self.lock = threading.Lock()
+        self.failed = ""
 
     @property
     def running(self) -> bool:
@@ -263,7 +264,11 @@ class InputHub:
 
     def stop(self):
         self.stop_ev.set()
-        self.raw and self.raw.quit.set()
+        if self.raw:
+            self.raw.quit.set()
+            # Windows keeps one raw input registration per device type and program. The old reader removes it when it ends, so it
+            # must be gone before a new one registers, or the new one goes deaf (mouse movement vanished after changing settings).
+            self.raw.is_alive() and self.raw.join(3)
         self.thread and self.thread.join(1)
         self.thread = self.raw = None
         if self.log.s and self.log.s[-1] != EMPTY:
@@ -271,9 +276,16 @@ class InputHub:
         self.state = EMPTY
 
     def error(self) -> str:
-        return self.raw.error if self.raw else ""
+        return self.failed or (self.raw.error if self.raw else "")
 
-    def _run(self, keys, mouse, pad, stop, raw):
+    def _run(self, *a):
+        self.failed = ""
+        try:
+            self._watch(*a)
+        except Exception as e:  # noqa: BLE001 - shown on the Overlays page and in the log; the app starts a new reader by itself
+            self.failed = f"{type(e).__name__}: {e}"
+
+    def _watch(self, keys, mouse, pad, stop, raw):
         down = ctypes.WinDLL("user32").GetAsyncKeyState if IS_WIN else (lambda _v: 0)
         xin = XInput() if pad else None
         codes = [(k, VK[k]) for k in keys] + ([(k, v) for k, v in MOUSE_VK.items()] if mouse else [])

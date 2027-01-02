@@ -20,6 +20,7 @@ from .popup import ClipPopup, RecBadge, Ticker
 from .core import Settings
 from . import discord, overlay_burn
 from .overlay import wanted_keys
+from .recorder import PENDING
 from .page_clips import ClipsPage
 from .page_compress import CompressPage
 from .page_editor import EditorPage
@@ -95,7 +96,7 @@ class MainWindow(QMainWindow):
         self.ticker, self._starting_rb = Ticker(), None
         self._still = QTimer(self)
         self._still.timeout.connect(self._keep_time)
-        self._still.start(100)
+        self._still.start(50)
         self._saves: list = []             # clips and recordings being written; quitting waits for them
         self._starting = self._recovered = False
         self._applied = {k: settings[k] for k in RESTART}
@@ -105,6 +106,7 @@ class MainWindow(QMainWindow):
         self._restart.timeout.connect(self._restart_buffer)
         self.hub = ctx.hub
         self.hub.keep_from = self._inputs_needed
+        self._over = {}
         self._preview_inputs = False
         self.presence, self._born, self._clips_made = discord.Presence(), time.time(), 0
         theme.set_current(theme.resolve(settings["theme"], settings["accent"]))
@@ -297,6 +299,7 @@ class MainWindow(QMainWindow):
         s = self.ctx.settings
         self._housekeeping()
         if not self._recovered:
+            overlay_burn.publish_all((s["output_dir"], s["recordings_dir"]))      # clips whose overlay was cut short last time
             self._recovered = True
             tools, snap = self.ctx.tools, dict(s)
 
@@ -504,6 +507,10 @@ class MainWindow(QMainWindow):
         s = self.ctx.settings
         if s["clip_popup"] or force:
             self.popup.notify(kind, title, text, int(s["display_index"]), s["popup_corner"], ms or int(s["popup_ms"]), bool(s["notify_hidden"]))
+            if self.popup.hidden_ok is False and s["notify_hidden"] and not getattr(self, "_told_hidden", False):
+                self._told_hidden = True
+                self.ctx.log("Notifications", f"Windows would not hide notifications from recordings (error {self.popup.affinity_error}). "
+                                              "This needs Windows 10 version 2004 or newer. Clips still end before the card for that clip appears.", "info")
         elif kind not in ("on", "off", "busy", "hold"):
             self.tray.showMessage(title, text, QSystemTrayIcon.Warning if kind in ("warn", "error") else QSystemTrayIcon.Information, 2500)
 
@@ -535,32 +542,50 @@ class MainWindow(QMainWindow):
             self.hub.start(wanted_keys(o), bool(o["mouse"]), bool(o["controller"]))
         elif self.hub.running:
             self.hub.stop()
+        err = self.hub.error()
+        if err and err != getattr(self, "_hub_err", ""):
+            self.ctx.log("Overlay", f"Reading inputs had a problem: {err}")
+        self._hub_err = err
 
-    def _add_overlay(self, rb, path: str, is_rec: bool) -> bool:
-        """Queue drawing the inputs into a clip that was just saved. False = nothing to do."""
+    def _wants_overlay(self, is_rec: bool = False) -> bool:
         o = self.ctx.settings["overlay"]
-        t0 = rb.clip_times.pop(path, 0.0)
-        if not o["enabled"] or not t0 or (is_rec and not o["recordings"]) or not any(o[k] for k in ("keyboard", "mouse", "controller")):
+        return bool(o["enabled"] and (o["recordings"] or not is_rec) and any(o[k] for k in ("keyboard", "mouse", "controller")))
+
+    def _add_overlay(self, rb, path: str, kind: str) -> bool:
+        """Draw the inputs into a clip that was just written. Returns False when there is nothing to draw (the clip is shown as it is)."""
+        t0, hidden = rb.clip_times.pop(path, 0.0), Path(path).parent.name == PENDING
+        if not t0 or not self._wants_overlay(kind == "rec_saved"):
             return False
+        o = self.ctx.settings["overlay"]
         log = self.hub.log.cut(t0 - 2, time.time())
-        if not overlay_burn.has_input(log):
-            return False
         cfg, tools, q = core.json.loads(core.json.dumps(o)), self.ctx.tools, int(self.ctx.settings["quality"])
+        what = "Recording" if kind == "rec_saved" else "Clip"
+
+        def work(emit, cancel):
+            if hidden:
+                return overlay_burn.finish(tools, path, t0, log, cfg, emit, cancel, q, keep_clean=bool(o["keep_clean"]))
+            return dict(overlay_burn.burn(tools, path, t0, log, cfg, emit, cancel, q, bool(o["keep_clean"])), problem="")
 
         def done(res):
+            out = res.get("out", path)
+            if res.get("problem"):
+                self.ctx.log("Overlay", res["problem"], path=out)
+                self.notify("warn", f"{what} saved without the overlay", "See the Errors page")
+            else:
+                self.notify(kind, f"{what} ready", f"Overlay added  \u00b7  {Path(out).stem}")
             self.ctx.clipsChanged.emit()
-            self.pages["errors"].check_new(res.get("out", path))
+            self.pages["errors"].check_new(out)
 
-        self.ctx.jobs.submit(f"Overlay: {Path(path).stem}", "overlay", lambda emit, cancel: overlay_burn.burn(tools, path, t0, log, cfg, emit, cancel, q, bool(o["keep_clean"])),
-                             heavy=True, out=path, on_done=done)
+        # not a "heavy" job: it must not wait behind exports or until a recording ends
+        self.ctx.jobs.submit(f"Overlay: {Path(path).stem}", "overlay", work, heavy=False, out=str(Path(path).parent.parent / Path(path).name) if hidden else path, on_done=done)
         return True
 
     def _keep_time(self):
         rb = self.ctx.buffer or self._starting_rb
         if rb and rb.needs_tick():
             self.ticker.tick(int(self.ctx.settings["display_index"]))
-        elif self.ticker.isVisible() and (not rb or rb.stats["fps"] > 20 and time.time() - rb._moved < 0.1):
-            self.ticker.hide()
+        elif self.ticker.isVisible():
+            self.ticker.hide()                  # one repaint is enough; it never stays on the screen
 
     # ---- Discord
     def _discord(self):
@@ -697,6 +722,7 @@ class MainWindow(QMainWindow):
             self.toast.show_msg("Turn replay on first.")
             self.notify("warn", "Replay is off", "Nothing to save yet. Turn it on in cclips")
             return
+        t_press = time.time()
         self.notify("busy", "Clipping...", f"The last {s_len(self.ctx.settings['buffer_seconds'])}")      # first thing, before any work
         game, tools = self._game(), self.ctx.tools
 
@@ -705,7 +731,8 @@ class MainWindow(QMainWindow):
             self.notify("error", "Clip not saved", m)
             self.toast.show_msg("Saving failed. See the Errors page.")
 
-        self._save_task(lambda e, c: self._described(tools, rb.save(game)), lambda r: self._clip_saved(*r, rb=rb), failed)
+        hold, pressed = self._wants_overlay(), t_press
+        self._save_task(lambda e, c: self._described(tools, rb.save(game, hold, pressed)), lambda r: self._clip_saved(*r, rb=rb), failed)
 
     @staticmethod
     def _described(tools, path) -> tuple:
@@ -718,23 +745,25 @@ class MainWindow(QMainWindow):
     def _clip_saved(self, path: str, info: str, kind: str = "clip", rb=None):
         name = Path(path).stem
         what = "Recording saved" if kind == "rec_saved" else "Clip saved"
-        self.toast.show_msg(f"{what}: {name}")
-        self.notify(kind, what, f"{info}  \u00b7  {name}")
         self._clips_made += 1
-        later = bool(rb) and self._add_overlay(rb, path, kind == "rec_saved")
+        adding = bool(rb) and self._add_overlay(rb, path, kind)
+        if not adding and Path(path).parent.name == PENDING:       # meant to get an overlay, but there is nothing to draw
+            path = str(overlay_burn.publish(Path(path)))
+        self.toast.show_msg(f"{what}: {name}" + ("  (adding the overlay)" if adding else ""))
+        self.notify(kind, what, f"{info}  \u00b7  " + ("adding your overlay" if adding else name))
         self.ctx.log("Recording" if kind == "rec_saved" else "Clip", f"Saved {Path(path).name}", "info", path)
         self.ctx.clipsChanged.emit()
-        later or self.pages["errors"].check_new(path)          # with an overlay the check runs when that is done
+        adding or self.pages["errors"].check_new(path)          # with an overlay the check runs when that is done
 
     def _finish_recording(self, rb: ReplayBuffer, stop: bool = False):
-        game, tools = self._game(), self.ctx.tools
+        game, tools, over = self._game(), self.ctx.tools, self._wants_overlay(True)
         self.rec_btn.setEnabled(False)
         self.badge.set_on(False)
         self.notify("rec_stop", "Saving your recording", "You can keep playing")
 
         def work(emit, cancel):
             try:
-                return self._described(tools, rb.stop_recording(game))
+                return self._described(tools, rb.stop_recording(game, 300 if over else 0))      # long ones are shown first and get the overlay after
             finally:
                 if stop:
                     rb.stop()
@@ -1107,6 +1136,12 @@ class MainWindow(QMainWindow):
                 rb.stop()
             for t in list(self._saves):
                 t.wait(600000)
+            for j in self.ctx.jobs.active():
+                if j.task:
+                    j.task.cancel.set()
+            for j in self.ctx.jobs.active():
+                j.task and j.task.wait(8000)
+            overlay_burn.publish_all((self.ctx.settings["output_dir"], self.ctx.settings["recordings_dir"]))
             self.hub.stop()
             self.presence.stop()
             self.tray.hide()

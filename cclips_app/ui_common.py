@@ -8,7 +8,7 @@ import time
 from PySide6.QtCore import (QEasingCurve, QEvent, QObject, QPointF, QPropertyAnimation, QRect, QRectF, QSize, Qt, QThread,
                             QTimer, QVariantAnimation, Signal)
 from PySide6.QtGui import QColor, QFontMetrics, QPainter, QPainterPath, QPen, QPixmap, QPolygonF
-from PySide6.QtWidgets import (QAbstractScrollArea, QApplication, QButtonGroup, QCheckBox, QComboBox, QFrame,
+from PySide6.QtWidgets import (QAbstractItemView, QAbstractScrollArea, QApplication, QButtonGroup, QCheckBox, QComboBox, QFrame,
                                QGraphicsOpacityEffect, QHBoxLayout, QLabel, QPushButton, QScrollArea, QSizePolicy,
                                QSlider, QToolButton, QVBoxLayout, QWidget)
 
@@ -626,42 +626,92 @@ class SliderField(QWidget):
             self.valueChanged.emit(self.value())
 
 
-class _Smoother(QObject):
-    """Eases mouse-wheel scrolling of a scroll area instead of jumping."""
+class ScrollRouter(QObject):
+    """Decides what the mouse wheel does, for the whole app.
+    - It never changes a slider, drop-down or number: the page scrolls instead, even right after you clicked one.
+    - It scrolls the list or page under the mouse. When that one is at its end, the page around it carries on, so nothing gets stuck.
+    - Movement is eased, and adds up when you spin fast."""
 
-    def __init__(self, area: QAbstractScrollArea):
-        super().__init__(area)
-        self.area = area
-        self.anim = QVariantAnimation(self)
-        self.anim.setDuration(230)
-        self.anim.setEasingCurve(QEasingCurve.OutCubic)
-        self.anim.valueChanged.connect(lambda v: self.area.verticalScrollBar().setValue(int(v)))
-        area.viewport().installEventFilter(self)
+    def __init__(self, app):
+        super().__init__(app)
+        self.bar, self.pos, self.goal, self.sent, self.t = None, 0.0, 0.0, 0, 0.0
+        self.timer = QTimer(self)
+        self.timer.setInterval(8)
+        self.timer.timeout.connect(self._glide)
+        app.installEventFilter(self)
 
     def eventFilter(self, obj, e):
-        if e.type() != QEvent.Wheel or e.modifiers() != Qt.NoModifier:
+        if e.type() != QEvent.Wheel or not isinstance(obj, QWidget) or isinstance(obj, Timeline):
             return False
-        bar = self.area.verticalScrollBar()
-        if bar.maximum() <= 0:
-            return False
-        dy = e.pixelDelta().y() or e.angleDelta().y() * 0.8
+        w = obj
+        while w is not None:                       # an open drop-down list, or something that handles the wheel itself
+            if isinstance(w, Timeline) or w.windowType() == Qt.Popup:
+                return False
+            w = None if w.isWindow() else w.parentWidget()
+        if e.modifiers() & (Qt.ControlModifier | Qt.ShiftModifier | Qt.AltModifier):
+            return isinstance(obj, (QSlider, QComboBox))
+        px = e.pixelDelta().y()
+        dy = float(px or e.angleDelta().y() * 0.9)
         if not dy:
-            return False
-        base = self.anim.endValue() if self.anim.state() == QVariantAnimation.Running else bar.value()
-        tgt = min(max(float(base) - dy, 0), bar.maximum())
-        self.anim.stop()
-        self.anim.setStartValue(float(bar.value()))
-        self.anim.setEndValue(tgt)
-        self.anim.start()
-        return True
+            return True
+        bar = self._find(obj, dy)
+        if bar is not None:
+            self._push(bar, -dy, bool(px))
+        e.accept()
+        return True                                # nothing else may react to the wheel
+
+    def _find(self, w, dy):
+        """The innermost scrollable thing under the mouse that still has room in this direction."""
+        while w is not None:
+            if isinstance(w, QAbstractScrollArea):
+                b = w.verticalScrollBar()
+                at = self.goal if b is self.bar and self.timer.isActive() else b.value()
+                if b.maximum() > b.minimum() and (at > b.minimum() + 0.5 if dy > 0 else at < b.maximum() - 0.5):
+                    return b
+            w = None if w.isWindow() else w.parentWidget()
+        return None
+
+    def _push(self, bar, by, direct):
+        if bar is not self.bar or not self.timer.isActive() or bar.value() != self.sent:      # new target, or someone moved the bar
+            self.bar, self.pos, self.goal, self.sent = bar, float(bar.value()), float(bar.value()), bar.value()
+        self.goal = min(max(self.goal + by, bar.minimum()), bar.maximum())
+        if direct:                                 # touchpads are smooth already
+            self.timer.stop()
+            self.pos = self.goal
+            bar.setValue(round(self.goal))
+            return
+        self.t = time.perf_counter()
+        self.timer.start()
+
+    def _glide(self):
+        try:
+            b = self.bar
+            if b.value() != self.sent or b.isSliderDown():       # the scrollbar was dragged or the page moved: let go
+                self.timer.stop()
+                return
+            now = time.perf_counter()
+            self.goal = min(max(self.goal, b.minimum()), b.maximum())
+            self.pos += (self.goal - self.pos) * (1 - math.exp(-(now - self.t) / 0.055))
+            self.t = now
+            if abs(self.goal - self.pos) < 0.6:
+                self.pos = self.goal
+                self.timer.stop()
+            b.setValue(round(self.pos))
+            self.sent = b.value()
+        except RuntimeError:                       # the page is gone
+            self.timer.stop()
+
+
+_ROUTER = None
 
 
 def smooth(area: QAbstractScrollArea):
-    if not hasattr(area, "_smoother"):
-        if hasattr(area, "setVerticalScrollMode"):
-            area.setVerticalScrollMode(QAbstractScrollArea.ScrollPerPixel)
-            area.verticalScrollBar().setSingleStep(20)
-        area._smoother = _Smoother(area)
+    global _ROUTER
+    if _ROUTER is None:
+        _ROUTER = ScrollRouter(QApplication.instance())
+    if hasattr(area, "setVerticalScrollMode"):
+        area.setVerticalScrollMode(QAbstractItemView.ScrollPerPixel)
+    area.verticalScrollBar().setSingleStep(20)
     return area
 
 
@@ -687,21 +737,6 @@ class SmoothScrollArea(QScrollArea):
         if e.type() in (QEvent.Show, QEvent.LayoutRequest, QEvent.StyleChange):
             self._fit()
         return r
-
-
-class WheelGuard(QObject):
-    """A wheel over a combo box or slider scrolls the page instead of changing the value, unless it has focus."""
-
-    def eventFilter(self, obj, e):
-        if e.type() == QEvent.Wheel and isinstance(obj, (QComboBox, QSlider)) and not obj.hasFocus():
-            w = obj.parentWidget()
-            while w is not None and not isinstance(w, QAbstractScrollArea):
-                w = w.parentWidget()
-            if w is not None:
-                QApplication.sendEvent(w.viewport(), e)
-            e.accept()
-            return True
-        return False
 
 
 def fit_combo(cb: QComboBox, maxw: int = 440):
@@ -730,17 +765,12 @@ def polish(root: QWidget):
         cb.currentTextChanged.connect(cb._tip)
 
 
-_GUARD = None
-
-
 def tame(w: QWidget):
-    """Wheel over this combo/slider scrolls the page unless it has focus."""
-    global _GUARD
-    if _GUARD is None:
-        _GUARD = WheelGuard()
-    w.installEventFilter(_GUARD)
+    """Keyboard focus for sliders and drop-downs; what the wheel does is decided by ScrollRouter."""
     if isinstance(w, (QComboBox, QSlider)):
         w.setFocusPolicy(Qt.StrongFocus)
+    if isinstance(w, QComboBox):
+        smooth(w.view())
 
 
 def fade_in(w: QWidget, ms: int = 170):
@@ -929,7 +959,7 @@ class Timeline(QWidget):
         # video lane: filmstrip under the kept segments
         vt, vh = self._lane_y(-1)
         for i, (a, b) in enumerate(self.segs):
-            r = QRectF(self.t2x(a), vt + 3, max(self.t2x(b) - self.t2x(a), 2), vh - 6)
+            r = QRectF(self.t2x(a) + 1.5, vt + 3, max(self.t2x(b) - self.t2x(a) - 3, 2), vh - 6)      # the gap makes a split easy to see
             sel = i == self.sel and self.sel_lane < 0
             if self.strip is not None and not self.strip.isNull():
                 p.save()
@@ -960,7 +990,7 @@ class Timeline(QWidget):
             pk = tr["peaks"]
             col = QColor(t["accent"] if tr["on"] else t["muted"])
             for bi, (a, b) in enumerate(tr["segs"]):
-                r = QRectF(self.t2x(a), top + 3, max(self.t2x(b) - self.t2x(a), 2), h - 6)
+                r = QRectF(self.t2x(a) + 1.5, top + 3, max(self.t2x(b) - self.t2x(a) - 3, 2), h - 6)
                 bsel = self.sel_lane == li and self.sel == bi
                 p.setPen(QPen(QColor(t["accent"]), 2.0) if bsel else Qt.NoPen)
                 p.setBrush(QColor(t["accent_dim"]) if tr["on"] else QColor(t["panel2"]))

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import shutil
 import subprocess
 import tempfile
 import threading
@@ -13,11 +14,59 @@ from PySide6.QtGui import QImage, QPainter
 from . import core, export
 from .inputs import EMPTY, InputLog
 from .overlay import OverlayRenderer
+from .recorder import PENDING
 
 
-def has_input(log: InputLog) -> bool:
-    """False when nothing was pressed: then there is nothing worth drawing."""
-    return any(s[0] or s[3] or s[4]["on"] for s in log.s)
+def publish(pending: Path) -> Path:
+    """Move a clip out of the hidden folder to where the user sees it."""
+    out = _free(pending.parent.parent / pending.name)
+    os.replace(pending, out)
+    try:
+        pending.parent.rmdir()                      # only works when it is empty
+    except OSError:
+        pass
+    return out
+
+
+def publish_all(folders) -> list:
+    """After a crash or when quitting: clips whose overlay never got finished appear without it. Nothing is ever lost."""
+    out = []
+    for d in folders:
+        p = Path(d) / PENDING
+        for f in sorted(p.iterdir()) if p.is_dir() else ():
+            try:
+                if f.name.startswith("."):
+                    f.unlink()                      # a half-drawn overlay
+                elif f.suffix.lower() in core.CLIP_EXTS:
+                    out.append(str(publish(f)))
+            except OSError:
+                pass
+        try:
+            p.rmdir()
+        except OSError:
+            pass
+    return out
+
+
+def finish(tools, pending: str, *a, keep_clean: bool = False, **k) -> dict:
+    """Draw the overlay into a hidden clip, then publish it. Whatever happens, a playable clip ends up in the clips folder."""
+    src = Path(pending)
+    try:
+        clean = None
+        if keep_clean:
+            clean = src.with_name(f"{src.stem} (no overlay){src.suffix}")
+            shutil.copyfile(src, clean)
+        try:
+            burn(tools, str(src), *a, **k)
+        finally:
+            clean and clean.exists() and publish(clean)
+        out = publish(src)
+        return dict(size=out.stat().st_size, out=str(out), problem="")
+    except Exception as e:  # noqa: BLE001
+        out = publish(src)
+        if isinstance(e, export.Cancelled):
+            return dict(size=out.stat().st_size, out=str(out), problem="")
+        return dict(size=out.stat().st_size, out=str(out), problem=str(e) or type(e).__name__)
 
 
 def burn(tools, src: str, t0: float, log: InputLog, cfg: dict, progress=lambda f: None, cancel: threading.Event | None = None,
@@ -29,6 +78,10 @@ def burn(tools, src: str, t0: float, log: InputLog, cfg: dict, progress=lambda f
     W, H, dur = info["width"], info["height"], info["duration"]
     fps = min(info["fps"], 60.0)
     fps = round(fps) if abs(fps - round(fps)) < 0.02 else fps
+    if cfg.get("controller", True) and not any(st[4]["on"] for st in log.s):
+        if not (cfg.get("keyboard", True) or cfg.get("mouse", True)):
+            raise RuntimeError("No controller was connected, so there was nothing to draw.")
+        cfg = dict(cfg, controller=False)                          # no controller, no greyed-out picture of one
     rd = OverlayRenderer(cfg, H / 1080)
     spots = rd.place(W, H)
     if not spots:

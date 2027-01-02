@@ -29,6 +29,8 @@ from .core import IS_WIN, NOWIN, TEST_SOURCE, Tools, data_dir, disk_free_gb, fps
 from .loopback import LoopbackError, LoopbackFeeder
 
 MARKER = "recording.json"       # written while a full recording runs, so it can be rescued after a crash
+PENDING = ".cclips_pending"     # hidden folder inside the clips folder: clips whose overlay is still being drawn
+BORN = time.time_ns()
 STALE_S = 10.0                  # never make a clip out of footage older than this
 
 
@@ -79,6 +81,12 @@ def recover_sessions(tools: Tools, settings: dict, keep: Path | None = None) -> 
     for d in sorted(root.glob("session_*")):
         if not d.is_dir() or d == keep:
             continue
+        try:                                     # a session this very run has started (replay turned on right after launch) is in use
+            _, pid, born = d.name.split("_")
+            if int(pid) == os.getpid() and int(born) >= BORN:
+                continue
+        except ValueError:
+            pass
         m = d / MARKER
         if m.exists():
             try:
@@ -208,8 +216,13 @@ class ReplayBuffer:
                     and core.filter_has_option(self.tools.ffmpeg, "ddagrab", "dup_frames"))
 
     def needs_tick(self) -> bool:
-        """True while the screen is so still that no frames arrive. The app then repaints one pixel, so time keeps running in the clip."""
-        return self.running and not self._stop.is_set() and time.time() - self._moved > 0.3 and self.by_updates()
+        """True when a completely still screen has to be nudged into giving one frame. A still screen needs no frames (the picture is
+        the same anyway), so this is only for starting, for the moment of a save, and every few seconds so that no backlog builds up.
+        While anything moves, a game for example, it is never true."""
+        if not self.running or self._stop.is_set() or not self.by_updates():
+            return False
+        quiet = time.time() - self._moved
+        return quiet > (0.12 if self._busy or self.stats["frame"] < 1 else 4.0)
 
     def _video_input(self) -> list:
         s, fps, m = self.s, int(self.s["fps"]), int(bool(self.s["draw_mouse"]))
@@ -601,6 +614,13 @@ class ReplayBuffer:
                     need += sum(f.stat().st_size for f in segs if f.exists()) / 1024 ** 3
                 if disk_free_gb(self.dir) < need:
                     self.low_disk = True
+            if not self._frozen and self.by_updates() and 3.0 < time.time() - self._moved < 12.0:
+                try:
+                    before = self._moved
+                    if core.screen_is_moving(self.s.get("display_geom")) and self._moved == before:
+                        self._frozen = "the screen was moving but no video arrived"
+                except Exception:  # noqa: BLE001
+                    pass
             if n % 4 == 0 and not self._frozen:
                 try:
                     self._frozen = self._picture_check(segs)
@@ -619,7 +639,10 @@ class ReplayBuffer:
         if self.proc is None or self._stop.is_set():
             return None
         quiet = time.time() - self._moved
-        why = f"no new video for {int(quiet)} s" if quiet >= self.stall_after else self._frozen
+        # When the screen sets the pace, silence can simply mean that nothing moved. It is a freeze only if the real screen is
+        # moving (see _janitor) or if even the nudges bring nothing.
+        limit = 12.0 if self.by_updates() else self.stall_after
+        why = f"no new video for {int(quiet)} s" if quiet >= limit else self._frozen
         if not why:
             return None
         self._kill()
@@ -652,18 +675,26 @@ class ReplayBuffer:
         return "the recorded picture was stuck while the screen kept moving"
 
     # -- saving -------------------------------------------------------------------
-    def _ffmpeg_join(self, segs: list, out: Path, skip_bad=False):
+    def _length(self, segs: list, until: float) -> float:
+        """How long these pieces are when they are cut at the wall clock time `until`."""
+        full = len(segs) * self.SEG
+        if not until or not self.t_zero:
+            return full
+        try:
+            began = self.t_zero + self._starts_at(segs[0]) + 0.001 + self._lead - 1.4
+        except RuntimeError:
+            return full
+        return min(full, max(until - began, 0.5))
+
+    def _ffmpeg_join(self, segs: list, out: Path, skip_bad=False, until: float = 0.0):
         """All picture pieces go through one pipe, so their timestamps stay continuous: no hitch where two pieces meet.
         The sound comes from its own file; both carry the same clock, so cutting both at the first picture keeps them in sync."""
         sound, labels = self._sound_for(segs)
         cmd = [self.tools.ffmpeg, "-hide_banner", "-loglevel", "error", "-y"]
         cmd += ["-fflags", "+genpts+discardcorrupt"] if skip_bad else []
         cmd += ["-copyts", "-f", "mpegts", "-i", "pipe:0"]
-        if sound:
-            at = self._starts_at(segs[0])
-            cmd += ["-f", "mpegts", "-i", str(sound), "-map", "0:v:0", "-map", "1:a?", "-ss", f"{at:.6f}", "-t", f"{len(segs) * self.SEG:.3f}"]
-        else:
-            cmd += ["-map", "0:v:0"]
+        cmd += ["-f", "mpegts", "-i", str(sound), "-map", "0:v:0", "-map", "1:a?"] if sound else ["-map", "0:v:0"]
+        cmd += ["-ss", f"{self._starts_at(segs[0]):.6f}", "-t", f"{self._length(segs, until):.3f}"]
         cmd += ["-c", "copy", "-bsf:a", "aac_adtstoasc", "-avoid_negative_ts", "make_zero"]
         if self.s.get("strip_metadata"):
             cmd += ["-map_metadata", "-1"]
@@ -724,25 +755,34 @@ class ReplayBuffer:
                         shutil.copyfileobj(src, dst, 1 << 20)
         return out, self.labels
 
-    def _write(self, segs: list, out_dir: str, kind: str, game: str = "") -> Path:
+    def _write(self, segs: list, out_dir: str, kind: str, game: str = "", hold: bool = False, until: float = 0.0) -> Path:
         folder = Path(out_dir)
+        final = folder
+        if hold:                                 # the overlay is drawn first, then the clip appears (see overlay_burn)
+            folder = folder / PENDING
         folder.mkdir(parents=True, exist_ok=True)
+        hold and core.hide_path(folder)
         ext = ".mkv" if self.s.get("clip_format") == "mkv" else ".mp4"
         tmp = folder / f".cclips_{os.getpid()}_{time.time_ns()}{ext}"     # hidden until it is complete and checked
-        want, best = len(segs) * self.SEG, ""
+        want, best = self._length(segs, until), ""
         try:
             for attempt, bad in ((segs, False), (segs, True), (segs[:-1], True)):
                 if not attempt:
                     continue
-                code, best = self._ffmpeg_join(attempt, tmp, bad)
+                code, best = self._ffmpeg_join(attempt, tmp, bad, until)
                 d = self._duration(tmp) if code == 0 else 0.0
                 if d > 0.3 and d >= min(want * 0.8, want - 1.5):
                     break
             else:
                 if self._duration(tmp) <= 0.5:
                     raise RuntimeError("Saving failed: " + (best[-400:] or "the video file could not be written"))
-            out = name_from_template(self.s.get("name_template") or "{game} {date} {time}", ext, folder,
+            out = name_from_template(self.s.get("name_template") or "{game} {date} {time}", ext, final,
                                      game or self.s.get("window_title") or "", kind)
+            if hold:
+                out, n = folder / out.name, 2
+                while out.exists():
+                    out = folder / f"{Path(out.name).stem} {n}{ext}"
+                    n += 1
             os.replace(tmp, out)
             return out
         finally:
@@ -795,14 +835,15 @@ class ReplayBuffer:
                 self._pins.remove(pin)
         self._cleanup()
 
-    def save(self, game: str = "") -> Path:
-        """Save the last `buffer_seconds` as a clip. `game` is the focused window title (for {game})."""
+    def save(self, game: str = "", hold: bool = False, until: float = 0.0) -> Path:
+        """Save the last `buffer_seconds` as a clip that ends at `until` (the key press; 0 = now). `game` is the focused window title."""
+        until = until or time.time()
         if not self.running:
             raise RuntimeError("The replay buffer is not running.")
         self._begin()
         pin = None
         try:
-            n = int(math.ceil(self.s["buffer_seconds"] / self.SEG))
+            n = int(math.ceil(self.s["buffer_seconds"] / self.SEG)) + 1      # one more, because the last piece is cut at the key press
             with self._lock:
                 have = self._segs()
                 pin = max(_idx(have[-1]) - n, 0) if have else 0
@@ -820,7 +861,7 @@ class ReplayBuffer:
             if time.time() - tail[-1].stat().st_mtime > STALE_S + self.SEG:
                 self._frozen = self._frozen or "the newest footage was too old to save"
                 raise RuntimeError("The capture had frozen, so no old footage was saved. It is restarting now.")
-            out = self._write(tail, self.s["output_dir"], "clip", game)
+            out = self._write(tail, self.s["output_dir"], "clip", game, hold, until)
             self._remember(out, tail)
             self._last_saved = _idx(tail[-1])
             return out
@@ -847,7 +888,7 @@ class ReplayBuffer:
         except OSError:
             pass
 
-    def stop_recording(self, game: str = "") -> Path:
+    def stop_recording(self, game: str = "", hold_under: float = 0.0) -> Path:
         """Write the recording to a file. If that fails its pieces are kept and rescued the next time cclips opens."""
         first = self.rec_from
         if first is None:
@@ -858,7 +899,7 @@ class ReplayBuffer:
             with self._lock:
                 self._pins.append(first)
                 self.rec_from = None
-            return self._finish(segs, game or self.rec_game)
+            return self._finish(segs, game or self.rec_game, len(segs) * self.SEG < hold_under)
         finally:
             self._end(first)
 
@@ -875,11 +916,11 @@ class ReplayBuffer:
         finally:
             self._end()
 
-    def _finish(self, segs: list, game: str) -> Path:
+    def _finish(self, segs: list, game: str, hold: bool = False) -> Path:
         if not segs:
             raise NothingRecorded("Nothing was recorded.")
         try:
-            out = self._write(segs, self.s["recordings_dir"], "recording", game)
+            out = self._write(segs, self.s["recordings_dir"], "recording", game, hold)
             self._remember(out, segs)
         except Exception as e:
             self._keep = True

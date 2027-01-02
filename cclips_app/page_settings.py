@@ -36,7 +36,7 @@ def _qual(v):
 CATS = ["Behaviour", "Capture", "Audio", "Hotkeys", "Storage", "Performance", "Appearance", "Updates and ffmpeg"]
 REPLAY = [("15s", 15), ("30s", 30), ("1m", 60), ("2m", 120), ("3m", 180), ("5m", 300), ("Custom", 0)]
 IN_APP_KEYS = [("Space / K", "Play / pause"), ("J / L", "Back 1 s / play faster (2x, 4x, 8x)"), ("Left / Right", "Previous / next frame"),
-               ("S", "Split at the playhead"), ("Delete", "Delete the selected segment"), ("I / O", "Set segment start / end"),
+               ("S", "Split at the playhead"), ("Delete / Backspace", "Delete the selected segment"), ("I / O", "Set segment start / end"),
                ("M", "Add or remove a marker"), ("[ / ]", "Previous / next marker"), ("T", "Add text at the playhead"),
                ("Ctrl+Z / Ctrl+Y", "Undo / redo"), ("Ctrl+S / Ctrl+O", "Save / open project"), ("Ctrl+E", "Export"),
                ("Ctrl+1 ... 8", "Switch section")]

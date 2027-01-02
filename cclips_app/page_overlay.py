@@ -149,7 +149,7 @@ class OverlayPage(QWidget):
         row.addWidget(self.source)
         l.addLayout(row)
         l.addWidget(muted("You never see the overlay while you play. cclips notes your inputs and draws them into the finished clip, in any capture mode, "
-                          "even in exclusive fullscreen. The clip is saved right away and the overlay is added in the background (see Queue)."))
+                          "even in exclusive fullscreen. The clip appears in your folder as soon as the overlay is in it, usually within seconds."))
         self.preview = Preview(ctx)
         l.addWidget(self.preview)
         self.note = muted("")

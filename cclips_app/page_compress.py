@@ -336,6 +336,8 @@ class CompressPage(QWidget):
             self.speed.setCurrentIndex(max(self.speed.findData(p["speed"]), 0))
             self.audio.set(p["audio"])
             self.acodec.set("aac")
+            for cb in (self.fps, self.abr, self.enc):           # a preset means all of it, not "plus what was set before"
+                cb.setCurrentIndex(0)
             self._rate_changed()
         finally:
             self._loading = False
@@ -388,7 +390,8 @@ class CompressPage(QWidget):
         ext = CONTAINER_EXT[st["container"]]
         out = folder / f"{name}{ext}"
         n = 2
-        while out.exists() or out == s:
+        taken = {Path(j.out) for j in self.ctx.jobs.active() if j.out}      # queued files do not exist yet but own their name
+        while out.exists() or out == s or out in taken:
             out = folder / f"{name} ({n}){ext}"
             n += 1
         return out
@@ -407,8 +410,21 @@ class CompressPage(QWidget):
                       preset=st["speed"], target_mb=st["mb"], audio_kbps=st["abr"] or 0, height=st["res"],
                       fps_cap=st["fps"], vcodec=st["codec"], encoder=st["enc"], container=st["container"],
                       acodec=st["acodec"], bitrate_kbps=st["kbps"], strip_metadata=st["strip"])
-            return run_export(job, tools.ffmpeg, emit, cancel)
+            res = run_export(job, tools.ffmpeg, emit, cancel)
+            same = info["vcodec"] == st["codec"] or (info["vcodec"] == "h264" and st["codec"] != "h264")
+            if st["rate"] == "crf" and res["size"] >= info["size"] * 0.97 and same and st["audio"] != "keep":
+                # the source was already packed tighter than this quality needs: aim below its own bitrate, so it really gets smaller
+                total = info["size"] * 8 / info["duration"] / 1000
+                job.mode, job.bitrate_kbps = "bitrate", max(int((total - res["plan"]["audio_kbps"]) * 0.75), 100)
+                res = dict(run_export(job, tools.ffmpeg, emit, cancel), squeezed=True)
+            res["before"] = info["size"]
+            return res
         return fn, f"Compress {Path(src).name}"
+
+    def _finished(self, r: dict, out: Path):
+        a, b = r.get("before", 0), r["size"]
+        less = f", {100 - b * 100 / a:.0f}% smaller" if a and b < a else ", not smaller than the original: pick a lower quality or a target size" if a else ""
+        self.ctx.toast(f"Compressed: {out.name}  ({core.fmt_size(b)}{less})")
 
     def start(self):
         if not self.ctx.tools:
@@ -426,7 +442,7 @@ class CompressPage(QWidget):
             out = self.out_path(src, st)
             fn, title = self.make_job(src, str(out), st)
             self.ctx.jobs.submit(title, "compress", fn, True, str(out),
-                                 on_done=lambda r, o=out: self.ctx.toast(f"Compressed: {o.name}  ({core.fmt_size(r['size'])})"))
+                                 on_done=lambda r, o=out: self._finished(r, o))
         self.files.clear()
         self._refresh_btn()
         self.ctx.toast(f"{n} job{'s' if n != 1 else ''} added to the queue.")

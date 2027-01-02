@@ -14,7 +14,7 @@ from functools import lru_cache
 from pathlib import Path
 
 APP = "cclips"
-VERSION = "1.4.0"
+VERSION = "1.5.0"
 UPDATE_REPO = "diddysigmer-glitch/cclips"     # fixed: updates only ever come from this GitHub repo
 # Discord Rich Presence: the Application ID from https://discord.com/developers/applications. Put yours here to switch it on for everyone.
 DISCORD_APP_ID = "1588821967300067454"

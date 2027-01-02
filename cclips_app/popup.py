@@ -5,50 +5,82 @@ from __future__ import annotations
 import time
 
 from PySide6.QtCore import QEasingCurve, QPoint, QPropertyAnimation, QRectF, Qt, QTimer
-from PySide6.QtGui import QColor, QFont, QFontMetrics, QGuiApplication, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap
+from PySide6.QtGui import QColor, QFont, QFontMetrics, QGuiApplication, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap, QRegion
 from PySide6.QtWidgets import QWidget
 
 from . import core, icons, theme
 
-W, H, MARGIN, SHADOW = 348, 84, 22, 10
+W, H, MARGIN = 348, 84, 22
 # kind -> (icon, colour; "" = theme accent)
 KINDS = {"clip": ("check", ""), "rec_start": ("record", "#ff3b4e"), "rec_stop": ("save", ""), "rec_saved": ("check", ""),
          "shot": ("camera", ""), "on": ("play", theme.GOOD), "off": ("stop", ""), "busy": ("clips", ""), "hold": ("record", "#ff3b4e"), "warn": ("warn", theme.WARN), "error": ("warn", theme.BAD)}
 
 
 def hide_from_capture(w: QWidget, on: bool = True) -> bool:
-    """Visible to you, invisible to screen capture (WDA_EXCLUDEFROMCAPTURE)."""
+    """Visible to you, invisible to every kind of screen capture (WDA_EXCLUDEFROMCAPTURE, Windows 10 2004+)."""
     if not core.IS_WIN:
         return False
     try:
         import ctypes
         from ctypes import wintypes
-        f = ctypes.WinDLL("user32").SetWindowDisplayAffinity
-        f.argtypes, f.restype = [wintypes.HWND, wintypes.DWORD], wintypes.BOOL
-        return bool(f(int(w.winId()), 0x11 if on else 0))
-    except Exception:  # noqa: BLE001 - older Windows: the card is simply recorded too
+        u = ctypes.WinDLL("user32", use_last_error=True)
+        u.SetWindowDisplayAffinity.argtypes, u.SetWindowDisplayAffinity.restype = [wintypes.HWND, wintypes.DWORD], wintypes.BOOL
+        ok = bool(u.SetWindowDisplayAffinity(int(w.winId()), 0x11 if on else 0))
+        w.affinity_error = 0 if ok else ctypes.get_last_error()
+        return ok
+    except Exception:  # noqa: BLE001
         return False
 
 
+def _click_through(w: QWidget, radius: int):
+    """Let clicks pass and round the corners WITHOUT a layered window: Windows refuses to hide layered windows from capture."""
+    if not core.IS_WIN:
+        return
+    try:
+        import ctypes
+        from ctypes import wintypes
+        u, h = ctypes.WinDLL("user32"), int(w.winId())
+        u.GetWindowLongPtrW.argtypes, u.GetWindowLongPtrW.restype = [wintypes.HWND, ctypes.c_int], ctypes.c_ssize_t
+        u.SetWindowLongPtrW.argtypes, u.SetWindowLongPtrW.restype = [wintypes.HWND, ctypes.c_int, ctypes.c_ssize_t], ctypes.c_ssize_t
+        u.SetWindowLongPtrW(h, -16, u.GetWindowLongPtrW(h, -16) | 0x08000000)                       # WS_DISABLED: the mouse goes to what is below
+        u.SetWindowLongPtrW(h, -20, (u.GetWindowLongPtrW(h, -20) | 0x08000000) & ~0x00080000)       # WS_EX_NOACTIVATE, never WS_EX_LAYERED
+        pref = ctypes.c_int(2)                                                                      # Windows 11: smooth round corners
+        if ctypes.WinDLL("dwmapi").DwmSetWindowAttribute(wintypes.HWND(h), 33, ctypes.byref(pref), 4) != 0:
+            raise OSError
+    except Exception:  # noqa: BLE001 - Windows 10: cut the corners off instead
+        path = QPainterPath()
+        path.addRoundedRect(QRectF(w.rect()), radius, radius)
+        w.setMask(QRegion(path.toFillPolygon().toPolygon()))
+
+
 class _Floating(QWidget):
-    def __init__(self, w: int, h: int):
-        super().__init__(None, Qt.Tool | Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.WindowDoesNotAcceptFocus
-                         | Qt.WindowTransparentForInput | Qt.NoDropShadowWindowHint)
-        for a in (Qt.WA_TranslucentBackground, Qt.WA_ShowWithoutActivating, Qt.WA_TransparentForMouseEvents):
-            self.setAttribute(a)
+    """A small solid window above everything that never takes the mouse or the keyboard."""
+
+    def __init__(self, w: int, h: int, radius: int = 14):
+        super().__init__(None, Qt.Tool | Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.WindowDoesNotAcceptFocus | Qt.NoDropShadowWindowHint)
+        self.setAttribute(Qt.WA_ShowWithoutActivating)
+        self.setAttribute(Qt.WA_OpaquePaintEvent)
         self.setFixedSize(w, h)
-        self.hidden_capture = True
+        self.hidden_capture, self.radius, self._ready, self.affinity_error = True, radius, False, 0
+        self.hidden_ok = None             # True / False once Windows has answered
+
+    def appear(self):
+        """Hide from capture first, then show: not even the first frame can get into a clip."""
+        if not self._ready:
+            self._ready = True
+            _click_through(self, self.radius)
+        if core.IS_WIN:
+            self.hidden_ok = hide_from_capture(self, self.hidden_capture)
+        if not self.isVisible():
+            self.show()
+            self.raise_()
 
     def spot(self, screen_index: int, corner: str, extra: int = 0) -> QPoint:
         screens = QGuiApplication.screens()
         g = screens[min(max(screen_index, 0), len(screens) - 1)].geometry()
-        x = g.left() + MARGIN - SHADOW if corner.endswith("left") else g.right() + 1 - self.width() - MARGIN + SHADOW
-        y = g.top() + MARGIN - SHADOW + extra if corner.startswith("top") else g.bottom() + 1 - self.height() - MARGIN + SHADOW - extra
+        x = g.left() + MARGIN if corner.endswith("left") else g.right() + 1 - self.width() - MARGIN
+        y = g.top() + MARGIN + extra if corner.startswith("top") else g.bottom() + 1 - self.height() - MARGIN - extra
         return QPoint(x, y)
-
-    def showEvent(self, e):
-        super().showEvent(e)
-        hide_from_capture(self, self.hidden_capture)
 
 
 def _mascot(size: int) -> QPixmap:
@@ -60,56 +92,39 @@ class ClipPopup(_Floating):
     """One card that slides in from the nearest edge. A newer message replaces the one on screen."""
 
     def __init__(self):
-        super().__init__(W + 2 * SHADOW, H + 2 * SHADOW)
+        super().__init__(W, H)
         self.kind, self.title, self.text = "clip", "", ""
         self.pm = _mascot(112)
         self.t0, self.ms = 0.0, 2600
-        self.fade = QPropertyAnimation(self, b"windowOpacity", self)
         self.slide = QPropertyAnimation(self, b"pos", self)
         self.slide.setEasingCurve(QEasingCurve.OutCubic)
-        self.fade.finished.connect(lambda: self.hide() if self._hiding else None)
         self.hold = QTimer(self)
         self.hold.setSingleShot(True)
         self.hold.timeout.connect(self._out)
         self.tick = QTimer(self)
         self.tick.setInterval(33)
         self.tick.timeout.connect(self.update)
-        self._hiding, self._corner = False, "top-right"
-        self.setWindowOpacity(0.0)
 
     def notify(self, kind: str, title: str, text: str = "", screen: int = 0, corner: str = "top-right", ms: int = 2600, hidden=True):
         self.kind, self.title, self.text = kind if kind in KINDS else "clip", title, text
-        self.ms, self._corner, self.hidden_capture = max(int(ms), 400), corner, hidden
+        self.ms, self.hidden_capture = max(int(ms), 400), hidden
         end = self.spot(screen, corner)
-        was = self.isVisible() and not self._hiding
-        self._hiding = False
-        self.fade.stop()
         self.slide.stop()
-        if not was:
-            self.move(end + QPoint(-30 if corner.endswith("left") else 30, 0))
-            self.setWindowOpacity(0.75)          # readable from the very first frame
-        self.show()
-        self.raise_()
-        self.fade.setDuration(90)
-        self.fade.setStartValue(self.windowOpacity())
-        self.fade.setEndValue(1.0)
-        self.fade.start()
+        if not self.isVisible():
+            self.move(end + QPoint(-18 if corner.endswith("left") else 18, 0))
+        self.t0 = time.time()
+        self.appear()
         self.slide.setDuration(140)
         self.slide.setStartValue(self.pos())
         self.slide.setEndValue(end)
         self.slide.start()
-        self.t0 = time.time()
         self.hold.start(self.ms)
         self.tick.start()
         self.repaint()
 
     def _out(self):
-        self._hiding = True
         self.tick.stop()
-        self.fade.setDuration(240)
-        self.fade.setStartValue(self.windowOpacity())
-        self.fade.setEndValue(0.0)
-        self.fade.start()
+        self.hide()
 
     def paintEvent(self, _):
         t = theme.current or theme.resolve("Six")
@@ -117,20 +132,12 @@ class ClipPopup(_Floating):
         col = col or t["accent"]
         p = QPainter(self)
         p.setRenderHints(QPainter.Antialiasing | QPainter.SmoothPixmapTransform)
-        p.setPen(Qt.NoPen)
-        for i in range(SHADOW):                                     # soft shadow so it reads on any game
-            p.setBrush(QColor(0, 0, 0, 7))
-            p.drawRoundedRect(QRectF(i, i + 2, self.width() - 2 * i, self.height() - 2 * i), 24 - i / 2, 24 - i / 2)
-        r = QRectF(SHADOW, SHADOW, W, H)
+        r = QRectF(self.rect())
         path = QPainterPath()
-        path.addRoundedRect(r, 18, 18)
+        path.addRect(r)
         bg = QLinearGradient(r.topLeft(), r.topRight())
-        a, b = QColor(theme.mix(t["panel"], col, 0.20)), QColor(t["panel"])
-        a.setAlpha(246); b.setAlpha(246)
-        bg.setColorAt(0, a); bg.setColorAt(0.55, b)
-        p.fillPath(path, bg)
-        p.setPen(QPen(QColor(theme.mix(t["border"], col, 0.35)), 1))
-        p.drawPath(path)
+        bg.setColorAt(0, QColor(theme.mix(t["panel"], col, 0.20))); bg.setColorAt(0.55, QColor(t["panel"]))
+        p.fillRect(r, bg)
         # mascot
         d = 56
         c = QRectF(r.left() + 14, r.top() + (H - d) / 2 - 1, d, d)
@@ -169,7 +176,7 @@ class RecBadge(_Floating):
     """Red dot and running time while a recording is on."""
 
     def __init__(self):
-        super().__init__(96 + 2 * SHADOW, 30 + 2 * SHADOW)
+        super().__init__(96, 30, 10)
         self.start = 0.0
         self.timer = QTimer(self)
         self.timer.setInterval(500)
@@ -178,22 +185,21 @@ class RecBadge(_Floating):
     def set_on(self, on: bool, started: float = 0.0, screen: int = 0, corner: str = "top-right", hidden=True):
         if not on:
             self.timer.stop()
-            self.hide()
+            self.isVisible() and self.hide()
             return
-        self.start, self.hidden_capture = started, hidden
-        self.move(self.spot(screen, corner, H + 12))
-        if not self.isVisible():
-            self.show()
-            self.raise_()
+        self.start = started
+        if not self.isVisible() or hidden != self.hidden_capture:
+            self.hidden_capture = hidden
+            self.move(self.spot(screen, corner, H + 12))
+            self.appear()
             self.timer.start()
 
     def paintEvent(self, _):
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
-        r = QRectF(SHADOW, SHADOW, self.width() - 2 * SHADOW, self.height() - 2 * SHADOW)
+        r = QRectF(self.rect())
+        p.fillRect(r, QColor(14, 14, 17))
         p.setPen(Qt.NoPen)
-        p.setBrush(QColor(10, 10, 12, 205))
-        p.drawRoundedRect(r, 15, 15)
         s = max(0, int(time.time() - self.start))
         p.setBrush(QColor(255, 59, 78, 255 if int(time.time() * 2) % 2 else 130))
         p.drawEllipse(QRectF(r.left() + 12, r.center().y() - 4.5, 9, 9))
@@ -208,7 +214,7 @@ class Ticker(_Floating):
     frame when something changes; this makes sure it does. Hidden the moment anything else moves, so it never sits over a game."""
 
     def __init__(self):
-        super().__init__(1, 1)
+        super().__init__(1, 1, 0)
         self.hidden_capture, self.n = False, 0
 
     def tick(self, screen_index: int):
@@ -216,7 +222,7 @@ class Ticker(_Floating):
         g = screens[min(max(screen_index, 0), len(screens) - 1)].geometry()
         if not self.isVisible():
             self.move(g.right(), g.bottom())
-            self.show()
+            self.appear()
         self.n ^= 1
         self.repaint()
 

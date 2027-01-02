@@ -4,6 +4,28 @@ Replay-buffer clipping, a built-in editor, a target-size compressor and one-clic
 
 ![cclips mascot](assets/mascot.png)
 
+## What's new in 1.5.0
+**Overlay**
+- The overlay now reliably ends up in the clip. A clip appears in your folder once its overlay is drawn in, so you can no longer open it too early.
+- It is drawn even if you pressed nothing, no longer waits for a recording to end, and leaves the controller out when none is connected.
+- Controllers have real triggers, in line with the bumpers. They press down and fill up, with the percentage next to them.
+- Mouse movement keeps working after you change overlay settings.
+
+**Clips and notifications**
+- Clips end at the moment you press the key, so the notification for that clip is not in it.
+- Notification cards are now solid windows, which is what Windows needs to keep them out of recordings.
+- The small screen nudge used for still screens runs far less often (a possible cause of a cursor ghost).
+- Turning replay on right after opening cclips can no longer fail.
+
+**Editor and scrolling**
+- A split shows on the timeline at once, with a gap between the blocks. Backspace deletes the selected block.
+- The mouse wheel never changes a slider or list any more, and no longer gets stuck inside lists.
+
+**Compressor**
+- AV1 with a bitrate or a target size works again.
+- Two queued files with the same name no longer overwrite each other.
+- A preset now resets every option, and files that are already small still get smaller.
+
 ## What's new in 1.4.0
 **Stutter with sound on: fixed**
 - Newer ffmpeg versions pause the screen capture whenever the sound runs a little behind, so clips played as short bursts with gaps (the status line showed up to "90% uneven"). Picture and sound are now recorded separately on one shared clock.
@@ -124,7 +146,7 @@ Checks: damaged/truncated files, index at the end of the file, non-H.264 video, 
 Repairs are verified before they replace the original; originals go to a hidden `.cclips_backup` folder. New clips are checked and repaired automatically (switch off on the Errors page). Recorder problems (missing audio device, GPU encoder or capture method failing) are repaired by falling back and are logged in the Event log.
 
 ## Overlays
-Turn on "Add the overlay to my clips" on the Overlays page. The clip is saved clean and at once; then a job in the Queue draws the inputs into it (your graphics card does the encoding). "Keep a copy without the overlay" keeps both.
+Turn on "Add the overlay to my clips" on the Overlays page. A job in the Queue draws the inputs into the clip (your graphics card does the encoding), then the clip appears in your folder. Recordings over 5 minutes appear first and get the overlay afterwards. If anything goes wrong, you get the clip without the overlay. "Keep a copy without the overlay" keeps both.
 Xbox pads use XInput. PS4 and PS5 pads are read directly. A PS3 pad needs a driver that makes it act like an Xbox pad. Xbox Elite paddles are not reported by Windows separately from the buttons they are mapped to.
 Combos: name + comma-separated sequence + time window, e.g. `DOWN,RIGHT,A` or `LMB,LMB,RMB`. `CTRL+C` is a chord.
 
@@ -140,8 +162,8 @@ Set the source in Settings > Updates: a GitHub `owner/repo` (uses the latest Rel
 Links are public to anyone who has them and cannot be deleted from cclips. Hosts are free third-party services (Litterbox: temporary, up to 1 GB; Catbox: permanent, up to 200 MB). Don't share clips showing private info. You are asked to confirm before the first upload.
 
 ## Files
-Settings, logs, thumbnails: `%APPDATA%\cclips`. Clips: `Videos\cclips` unless changed. `python selftest.py` tests the engine and `python uitest.py` the window, both with synthetic video.
+Settings, logs, thumbnails: `%APPDATA%\cclips`. Clips: `Videos\cclips` unless changed. `python selftest.py` tests the engine and `python uitest.py` the window and `python comptest.py` the compressor, all with synthetic video.
 
 ## Publishing updates automatically (GitHub Actions)
 Push a tag and GitHub builds the installer and makes the release:
-`git tag v1.4.0` then `git push origin v1.4.0`. The workflow is in `.github/workflows/release.yml`.
+`git tag v1.5.0` then `git push origin v1.5.0`. The workflow is in `.github/workflows/release.yml`.

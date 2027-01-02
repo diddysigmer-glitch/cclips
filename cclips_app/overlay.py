@@ -344,25 +344,42 @@ class OverlayRenderer:
             p.setFont(_font(px * 10)); p.setPen(col)
             p.drawText(QRectF(-300, -100, 600, 200), Qt.AlignCenter, t)
             p.restore()
-        # triggers: a gauge that fills as you squeeze, with the exact percentage
-        for tok, x, v, flip in (("LT", 10, pad["lt"], False), ("RT", 62, pad["rt"], True)):
-            box = QRectF(x, 0, 28, 10)
-            path = QPainterPath(); path.addRoundedRect(box, 3.5, 3.5)
-            p.setPen(Qt.NoPen); p.setBrush(QColor(18, 19, 23, 232)); p.drawPath(path)
-            if v > .004:
-                p.save(); p.setClipPath(path)
-                g = QLinearGradient(box.topLeft(), box.topRight())
-                g.setColorAt(1 if flip else 0, self.acc.darker(135)); g.setColorAt(0 if flip else 1, self.acc.lighter(112))
-                p.fillRect(QRectF(box.right() - 28 * v if flip else x, 0, 28 * v, 10), g)
-                p.restore()
-            p.setPen(QPen(QColor(255, 255, 255, 70 + int(120 * v)), .5)); p.setBrush(Qt.NoBrush); p.drawPath(path)
-            pct = f"  {round(v * 100)}%" if self.cfg.get("trigger_pct", True) else ""
-            text(box, self._name("p:" + tok) + pct, 4.6, QColor("#ffffff"))
+        # triggers: real shapes behind the bumpers. Same centre and width as the
+        # bumpers; they press straight down into them and fill up with the exact amount.
+        shell = {"x360": ("#8f949f", "#5d616b"), "ps5": ("#4a4e58", "#24262c")}.get(s, ("#4b4e57", "#1a1b1f"))
+        for tok, side, v in (("LT", -1, pad["lt"]), ("RT", 1, pad["rt"])):
+            p.save()
+            p.translate(50 + side * 26, 14 + 2.6 * v)
+            p.scale(side, 1)                                   # drawn once for the right, mirrored for the left
+            tr = QPainterPath()
+            if ps:                                             # short and rounded, with a lip
+                tr.moveTo(-11.4, 2); tr.cubicTo(QPointF(-11.8, -6), QPointF(-9, -12), QPointF(-1.5, -12.5)); tr.cubicTo(QPointF(5.5, -13), QPointF(11, -9.5), QPointF(11.4, 2))
+            else:                                              # tall, curving outwards to a tip
+                tr.moveTo(-11.4, 2); tr.cubicTo(QPointF(-11.6, -5), QPointF(-9.5, -12.5), QPointF(-2.5, -13.8)); tr.cubicTo(QPointF(4, -14.8), QPointF(10.8, -11), QPointF(11.4, 2))
+            tr.closeSubpath()
+            g = QLinearGradient(0, -14, 0, 2)
+            g.setColorAt(0, QColor(shell[0]).darker(100 + int(25 * v))); g.setColorAt(1, QColor(shell[1]))
+            p.setPen(QPen(edge, .6)); p.setBrush(g); p.drawPath(tr)
+            if v > .004:                                       # fills from the bottom, like a level
+                p.setClipPath(tr)
+                top_y = 2 - 16.5 * v
+                g = QLinearGradient(0, top_y, 0, 2); g.setColorAt(0, self.acc.lighter(115)); g.setColorAt(1, self.acc.darker(125))
+                p.fillRect(QRectF(-14, top_y, 30, 18), g)
+                p.setClipping(False)
+                p.setPen(QPen(self.acc.lighter(130), .5)); p.setBrush(Qt.NoBrush); p.drawPath(tr)
+            p.setPen(QPen(QColor(255, 255, 255, 60), .7, Qt.SolidLine, Qt.RoundCap)); p.setBrush(Qt.NoBrush)      # a highlight along the curve
+            p.drawArc(QRectF(-8, -12.3, 15, 12), 60 * 16, 75 * 16)
+            p.restore()
+            text(QRectF(50 + side * 26 - 9, 3.6 + 2.2 * v, 18, 6), self._name("p:" + tok), 4.2, QColor("#ffffff"))
+            if self.cfg.get("trigger_pct", True):              # the number stands beside the trigger, so it can always be read
+                box = QRectF(50 + side * 6.9 - 6.5, 4.2, 13, 7)
+                p.setPen(Qt.NoPen); p.setBrush(QColor(18, 19, 23, 225)); p.drawRoundedRect(box, 2.4, 2.4)
+                text(box, f"{round(v * 100)}%", 4.1, self.acc.lighter(125) if v > .004 else QColor(255, 255, 255, 190))
         # bumpers peek out behind the body
-        for tok, x in (("LB", 13), ("RB", 63)):
-            b = QRectF(x, 12.4, 24, 9)
-            p.setPen(pen); p.setBrush(lit(part if s != "ps5" else QColor("#dfe3ea"), tok)); p.drawRoundedRect(b, 3.4, 3.4)
-            text(QRectF(x, 12.2, 24, 5.6), self._name("p:" + tok), 3.3, self.on if heat(tok) > .5 else ink if s != "ps5" else QColor("#3b404a"))
+        for tok, x in (("LB", 12), ("RB", 64)):
+            b = QRectF(x, 13.6, 24, 9)
+            p.setPen(pen); p.setBrush(lit(part if s != "ps5" else QColor("#dfe3ea"), tok)); p.drawRoundedRect(b, 3.6, 3.6)
+            text(QRectF(x, 13.7, 24, 5), self._name("p:" + tok), 3.2, self.on if heat(tok) > .5 else ink if s != "ps5" else QColor("#3b404a"))
         body = self._body(s)
         g = QLinearGradient(0, 18, 0, 78); g.setColorAt(0, top); g.setColorAt(1, bot)
         p.setPen(QPen(edge, .7)); p.setBrush(g); p.drawPath(body)
@@ -404,6 +421,12 @@ class OverlayRenderer:
         else:
             p.setPen(pen); p.setBrush(lit(QColor("#e9ebef") if s in ("xone", "elite") else part if s != "ps5" else QColor("#2a2c32"), "GUIDE"))
             p.drawEllipse(QPointF(gx, gy), gr, gr)
+        # cclips' own scissors on the centre button
+        u = gr / 4.4
+        p.setPen(QPen(QColor("#2b2d33") if s in ("x360", "xone", "elite") and heat("GUIDE") < .5 else QColor("#f2f3f6"), .75 * u, Qt.SolidLine, Qt.RoundCap)); p.setBrush(Qt.NoBrush)
+        for k in (-1, 1):
+            p.drawEllipse(QPointF(gx - 1.9 * u, gy + k * 1.25 * u), .85 * u, .85 * u)
+            p.drawLine(QPointF(gx - 1.15 * u, gy + k * .8 * u), QPointF(gx + 2.5 * u, gy - k * 1.35 * u))
         # d-pad
         dx, dy = (20.5, 36) if ps else (36.5, 51)
         if s in ("x360", "elite"):

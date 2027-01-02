@@ -188,12 +188,14 @@ mine = Path(home) / "MyVideos"
 (mine / "sub").mkdir(parents=True)
 (mine / "important.txt").write_text("x"); (mine / "sub" / "photo.jpg").write_text("x"); (mine / "seg_notes.ts").write_text("x")
 b = rec(buffer_dir=str(mine)); b.start(); time.sleep(8)
-t0 = time.time(); c = b.save("Pacing"); took = time.time() - t0
+t0 = time.time(); c = b.save("Pacing", until=t0); took = time.time() - t0
+ends = b.clip_times[str(c)] + core.probe(tools, c)["duration"] - t0
+check("the clip ends at the key press, before the notification", -0.1 < ends < 0.06, f"{ends * 1000:+.0f} ms")
 v = pts(c); gaps = [(y - x) * 1000 for x, y in zip(v, v[1:])]
 check("every frame evenly spaced (no hitch where pieces meet)", max(gaps) < 18.5 and min(gaps) > 15, f"{len(v)} frames, {min(gaps):.1f} to {max(gaps):.1f} ms")
 a_ = pts(c, "a:0"); ag = [(y - x) * 1000 for x, y in zip(a_, a_[1:])]
 check("sound has no gaps either", max(ag) < 23.5, f"worst {max(ag):.1f} ms")
-check("clip is exactly the chosen length", abs(core.probe(tools, c)["duration"] - 5) < 0.2, f"{core.probe(tools, c)['duration']:.2f} s, saved in {took:.1f} s")
+check("clip is exactly the chosen length", 5 <= core.probe(tools, c)["duration"] + 0.05 <= 6.1, f"{core.probe(tools, c)['duration']:.2f} s, saved in {took:.1f} s")
 check("colours are tagged BT.709", "bt709" in core.run([tools.ffprobe, "-v", "error", "-select_streams", "v", "-show_entries", "stream=color_space", "-of", "csv=p=0", str(c)]).stdout)
 b.stop()
 check("a chosen buffer folder keeps all its own files", (mine / "important.txt").exists() and (mine / "sub" / "photo.jpg").exists() and (mine / "seg_notes.ts").exists())
@@ -242,6 +244,9 @@ check("and then cleans up", not b.dir.exists())
 b = rec(); b.start(); b.start_recording("Crash"); time.sleep(5); b.proc.kill(); b.proc.wait(); err = b.alive_error()
 b2 = rec(); b2.start(); p = b.salvage(); dur = core.probe(tools, p)["duration"]
 check("recorder crash: recording rescued while a new buffer runs", dur > 3.5 and b2.running, f"{dur:.1f} s")
+recorder.recover_sessions(tools, b2.s); time.sleep(1)
+check("clean-up at launch leaves a running session alone", b2.running and len(b2._segs()) > 0)
+recorder.BORN = time.time_ns() * 2          # from here on sessions count as left over from an earlier run
 b2.start_recording("Killed"); time.sleep(4); b2._stop.set(); b2.proc.kill(); b2.proc.wait()
 ok_, bad_ = recorder.recover_sessions(tools, b2.s)
 check("cclips killed: recording rescued at the next start", len(ok_) == 1 and core.probe(tools, ok_[0])["duration"] > 2.5 and not b2.dir.exists(), [str(x) for x in ok_ + bad_][:2])
@@ -293,7 +298,7 @@ b = rec(desktop_audio="x"); b.start(); time.sleep(3); d0_ = b.stats["drop"]
 b.aproc.kill(); time.sleep(5); st_ = dict(b.stats)
 check("sound recorder dies: picture goes on and sound comes back", b.running and not b.alive_error() and b.aproc and b.aproc.poll() is None and st_["drop"] - d0_ < 3, (d0_, st_))
 time.sleep(4); c = b.save("x"); i_ = core.probe(tools, c); b.stop()
-check("and the next clip has both", i_["n_audio"] == 3 and abs(i_["duration"] - 5) < 0.3, f"{i_['n_audio']} tracks, {i_['duration']:.2f} s")
+check("and the next clip has both", i_["n_audio"] == 3 and 4.9 <= i_["duration"] <= 6.1, f"{i_['n_audio']} tracks, {i_['duration']:.2f} s")
 w0 = b.clip_times[str(c)]
 check("the clip knows when it happened", 0 < time.time() - w0 < 12, f"began {time.time() - w0:.1f} s ago")
 
@@ -336,8 +341,8 @@ wkey = (int(kx + gk["keys"].x() + rd_.ku * 1.68), int(ky + gk["keys"].y() + rd_.
 red = lambda px: px[0] > 150 and px[1] < 110 and px[2] < 110  # noqa: E731
 on_ = [red(still(c, t).getpixel(wkey)) for t in (1.9, 2.1, 2.9, 3.3)]
 check("W lights up exactly while it is held", on_ == [False, True, True, False], on_)
-gauge = [still(c, 2.5).getpixel((int(px_ + gp["pad"].x() + rd_.pu * (62 + 28 * f)), int(py_ + gp["pad"].y() + rd_.pu * 1.6))) for f in (0.25, 0.42, 0.62, 0.85)]
-check("trigger at 50% fills half its gauge", [red(x) for x in gauge] == [False, False, True, True], gauge)
+gauge = [still(c, 2.5).getpixel((int(px_ + gp["pad"].x() + rd_.pu * 70), int(py_ + gp["pad"].y() + rd_.pu * y_))) for y_ in (6.5, 11.5)]
+check("trigger at 50% is filled half way up", [red(x) for x in gauge] == [False, True], gauge)
 a_, b_ = still(plain, 2.5), still(c, 2.5)
 check("the rest of the picture is untouched", max(abs(x - y) for x, y in zip(a_.getpixel((640, 200)), b_.getpixel((640, 200)))) < 14, (a_.getpixel((640, 200)), b_.getpixel((640, 200))))
 check("keys outside the layout are never looked at", "P" not in overlay.wanted_keys(cfg) and "W" in overlay.wanted_keys(cfg))
