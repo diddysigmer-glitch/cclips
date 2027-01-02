@@ -4,6 +4,9 @@ Replay-buffer clipping, a built-in editor, a target-size compressor and one-clic
 
 ![cclips mascot](assets/mascot.png)
 
+## What's new in 1.6.2
+- cclips moved to its new GitHub name, `cclipsCCRPZ/cclips`. Updates and website links now point there.
+
 ## What's new in 1.6.1
 **Your game comes first: better fps and a steady mouse cursor**
 - cclips never leaves a recorder running any more. Until now, a crash or a forced close in Task Manager left it recording unseen, and every time added one more. Leftovers from older versions are stopped when cclips starts.
@@ -216,4 +219,4 @@ Settings, logs, thumbnails: `%APPDATA%\cclips`. Clips: `Videos\cclips` unless ch
 
 ## Publishing updates automatically (GitHub Actions)
 Push a tag and GitHub builds the installer and makes the release:
-`git tag v1.6.1` then `git push origin v1.6.1`. The workflow is in `.github/workflows/release.yml`.
+`git tag v1.6.2` then `git push origin v1.6.2`. The workflow is in `.github/workflows/release.yml`.
