@@ -229,7 +229,7 @@ class SettingsPage(QWidget):
         self.section(1, "Video")
         self.source = Seg([("Whole screen", "display"), ("One window", "window")], s["capture_source"])
         self.source.changed.connect(lambda *_: self._src())
-        self.row(1, "Record", self.source, "Whole screen captures fullscreen games and your overlays. One window records only that window.", "capture display window")
+        self.row(1, "Record", self.source, "Whole screen records fullscreen games too (keep Desktop Duplication below). One window only works for windowed and borderless games.", "capture display window")
         self.display = QComboBox()
         for i, sc in enumerate(QGuiApplication.screens()):
             size, dpr = sc.size(), sc.devicePixelRatio()
@@ -244,7 +244,7 @@ class SettingsPage(QWidget):
         h.addWidget(button("Refresh", None, self.load_windows))
         self.row(1, "Game window", w, "", "window game title")
         self.method = Seg([("Desktop Duplication", "ddagrab"), ("GDI (compatible)", "gdigrab")], s["capture"])
-        self.row(1, "Capture method", self.method, "Desktop Duplication is best for fullscreen games. GDI is the older fallback.", "ddagrab gdigrab dxgi")
+        self.row(1, "Capture method", self.method, "Desktop Duplication is smoother, uses the GPU and captures fullscreen games. GDI is slower and only for when Desktop Duplication fails.", "ddagrab gdigrab dxgi")
         self.height = QComboBox()
         for label, v in (("Native resolution", 0), ("Limit to 1440p", 1440), ("Limit to 1080p", 1080), ("Limit to 720p", 720)):
             self.height.addItem(label, v)
@@ -309,7 +309,7 @@ class SettingsPage(QWidget):
         self.desk_vol = self._vol(s["desktop_vol"])
         self.mic_vol = self._vol(s["mic_vol"])
         self.row(2, "System audio volume", self.desk_vol[0], "", "volume level")
-        self.row(2, "Microphone volume", self.mic_vol[0], "Both are saved as separate tracks, so you can rebalance them later in the editor.", "volume level")
+        self.row(2, "Microphone volume", self.mic_vol[0], "100% is exactly what Windows sends. If a device is quiet, raise it here (up to 400%) or turn up its level in Windows Sound settings. Both are saved as separate tracks, so you can rebalance them later in the editor.", "volume level")
         self.section(2, "Quality")
         self.abr = QComboBox()
         for k, title, _ in core.AUDIO_BITRATES:
@@ -327,7 +327,7 @@ class SettingsPage(QWidget):
         self.cols[2].addWidget(self.abr_note)
 
     def _vol(self, v):
-        f = SliderField(0, 200, int(v), 5, suffix="%", width=260)
+        f = SliderField(0, 400, int(v), 5, suffix="%", width=260)
         return f, f
 
     def _fill_dev(self, cb: QComboBox, entries, cur, first="Not recording"):

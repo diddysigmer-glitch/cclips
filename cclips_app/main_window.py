@@ -6,6 +6,7 @@ import time
 import webbrowser
 from pathlib import Path
 
+from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from PySide6.QtCore import QLockFile, QObject, Qt, QTimer, Signal
 from PySide6.QtGui import QAction, QColor, QFont, QGuiApplication, QIcon, QKeySequence, QPainter, QPixmap, QShortcut
 from PySide6.QtWidgets import (QApplication, QButtonGroup, QComboBox, QFileDialog, QFrame, QHBoxLayout, QLabel,
@@ -590,18 +591,34 @@ class MainWindow(QMainWindow):
     def _recorder_died(self, rb: ReplayBuffer, err: str):
         self.ctx.buffer = None
         self.ctx.log("Recorder", err)
-        fix = rb._diagnose(err) if self.ctx.settings["autofix_recorder"] else None
-        if fix and time.time() - self.last_died_fix > 20:
-            self.last_died_fix = time.time()
+        now = time.time()
+        stall = err.startswith("STALL")
+        self.died_times = [x for x in getattr(self, "died_times", []) if now - x < 180] + [now]
+        s = self.ctx.settings
+        fix = rb._diagnose(err) if (s["autofix_recorder"] and not stall) else None
+        if stall and s["autofix_recorder"]:
+            # a capture that keeps freezing: move to a steadier one instead of sticking with it
+            n = len(self.died_times)
+            if n >= 2 and s["capture"] == "ddagrab":
+                rb.s["capture"] = rb.changes["capture"] = "gdigrab"
+                fix = "Screen capture kept freezing, switched to the steadier GDI capture."
+            elif n >= 3 and s["encoder"] != "libx264":
+                rb.s["encoder"] = rb.changes["encoder"] = "libx264"
+                fix = "Graphics card encoder kept freezing, switched to CPU (x264)."
+            elif n >= 4 and int(s["fps"]) > 30:
+                rb.s["fps"] = rb.changes["fps"] = 30
+                fix = "Capture kept freezing at 60 fps, lowered to 30 fps."
+        if fix:
             for k, v in rb.changes.items():
-                self.ctx.settings[k] = v
-            self.ctx.settings.save()
+                s[k] = v
+            s.save()
             self.ctx.log("Auto-fix", fix, "fixed")
-            self.toast.show_msg("Recorder stopped, fixed: " + fix + " Restarting...")
             self.pages["settings"].reload_from_settings()
-            self.start_buffer()
-        else:
-            self.toast.show_msg("The replay buffer stopped unexpectedly. See the Errors page.")
+        if len(self.died_times) > 5:
+            self.toast.show_msg("The capture keeps failing. See the Errors page.")
+            return
+        self.toast.show_msg((fix + " " if fix else "Capture froze. " if stall else "Recorder stopped. ") + "Restarting...")
+        self.start_buffer()
 
     def _refresh_status(self):
         rb = self.rb
@@ -829,10 +846,8 @@ class MainWindow(QMainWindow):
             e.ignore()
             if self.tray.isVisible():
                 self.hide()
-                if not getattr(self, "_tray_tip_shown", False):
-                    self._tray_tip_shown = True
-                    self.tray.showMessage("cclips is still running in the tray", "Click the tray icon to open it again. Right-click it to quit.",
-                                          QSystemTrayIcon.Information, 3500)
+                self.tray.showMessage("cclips is still running", "Open it again from the tray icon or the cclips shortcut. Right-click the tray icon to quit.",
+                                      QSystemTrayIcon.Information, 3000)
             else:
                 self.showMinimized()        # no system tray available: minimize instead of quitting
             return
@@ -868,14 +883,33 @@ def main():
     app.setApplicationName("cclips")
     app.setStyle("Fusion")
     app.setQuitOnLastWindowClosed(False)
+    # One copy only. Opening cclips again (desktop icon, Start menu, taskbar) brings the running one back from the tray.
+    name = "cclips-single-instance"
+    probe = QLocalSocket()
+    probe.connectToServer(name)
+    if probe.waitForConnected(400):
+        probe.write(b"show")
+        probe.flush()
+        probe.waitForBytesWritten(400)
+        probe.disconnectFromServer()
+        return 0
+    QLocalServer.removeServer(name)            # clears a stale socket left by a crash
+    server = QLocalServer()
+    server.listen(name)
     lock = QLockFile(str(core.data_dir() / "cclips.lock"))
     lock.setStaleLockTime(5000)
-    if not lock.tryLock(150):
-        QMessageBox.information(None, "cclips", "cclips is already running. Look for it in the system tray.")
-        return 0
+    lock.tryLock(50)
     settings = Settings()
     win = MainWindow(settings, core.find_tools(settings))
     win.show_launch()
+
+    def _wake():
+        c = server.nextPendingConnection()
+        if c:
+            c.waitForReadyRead(100)
+            c.close()
+        win.show_normal()
+    server.newConnection.connect(_wake)
     code = app.exec()
     lock.unlock()
     return code

@@ -2,6 +2,18 @@
 
 Replay-buffer clipping, a built-in editor, a target-size compressor and one-click share links, all on top of ffmpeg.
 
+## What's new in 1.2.3
+- Freeze watchdog: if the capture freezes (alt-tab, resolution or display change, driver hiccup) cclips notices within about 8 seconds, restarts it and starts a fresh buffer, so clips never contain stuck footage.
+- If the capture keeps freezing, cclips switches to a steadier one on its own (Desktop Duplication, then GDI; then CPU encoding, then 30 fps) and logs it on the Errors page.
+- If the recorder process dies for any reason it is restarted automatically (up to 5 times in 3 minutes).
+- Every saved clip is checked, and if it is broken it is rebuilt with repaired timestamps.
+
+## What's new in 1.2.2
+- Recording uses Desktop Duplication (GPU) by default, which is smoother than GDI and captures fullscreen games, not just borderless windows. Existing installs are switched over once. If it fails, cclips falls back to GDI by itself.
+- Lighter, lower-latency graphics-card encoding (NVENC) to cut frame drops.
+- Opening cclips again (desktop icon, Start menu) brings the running copy back from the tray instead of showing an error. Closing with X shows a tray notice every time.
+- Volume sliders go up to 400%. 100% is exactly what Windows sends.
+
 ## What's new in 1.2.1
 - The X button hides cclips to the tray (recording and hotkeys keep running). Quit from the tray icon.
 - New clips get a **Mix** track first (game + mic together), so any player, Discord or the built-in viewer plays both. The separate Desktop and Mic tracks are still there for the editor. Older clips get a mixed preview in the viewer automatically.

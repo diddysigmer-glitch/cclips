@@ -14,7 +14,7 @@ from functools import lru_cache
 from pathlib import Path
 
 APP = "cclips"
-VERSION = "1.2.1"
+VERSION = "1.2.3"
 UPDATE_REPO = "diddysigmer-glitch/cclips"     # fixed: updates only ever come from this GitHub repo
 IS_WIN = sys.platform.startswith("win")
 IS_MAC = sys.platform == "darwin"
@@ -64,7 +64,7 @@ DEFAULTS = dict(
     window_title="",            # for capture_source == "window"
     buffer_seconds=30,
     fps=60,
-    capture="gdigrab",          # gdigrab | ddagrab (Windows) / x11grab (Linux)
+    capture="ddagrab",          # ddagrab (GPU desktop duplication: smooth, works with fullscreen games) | gdigrab (old, slow) on Windows
     encoder="libx264",          # libx264 | h264_nvenc | h264_amf | h264_qsv
     quality=21,                 # CRF / CQ, lower = better
     codec="h264",               # capture codec: h264 | hevc
@@ -114,6 +114,7 @@ DEFAULTS = dict(
     popup_corner="top-right",   # top-right | top-left | bottom-right | bottom-left
     hold_record=False,          # one key: tap = save replay, hold = start/stop recording
     hold_ms=700,
+    schema=2,
     mix_track=True,             # write a game+mic mixed track first so every player hears both
     prefer_gpu=True,            # use NVENC/AMF/QuickSync automatically when the encoder is still the CPU default
     recorder_prio="normal",      # CPU priority of the replay recorder: normal | above (never below: starving it makes the clip stutter)
@@ -147,7 +148,14 @@ class Settings(dict):
             self.update(saved)
             self["overlay"] = ov
         except Exception:
-            pass
+            saved = {}
+        if saved and int(saved.get("schema", 0)) < 2:      # 1.2.2: smoother defaults for people who still have the old ones
+            if self.get("capture") == "gdigrab":
+                self["capture"] = "ddagrab"
+            if self.get("recorder_prio") == "below":
+                self["recorder_prio"] = "normal"
+            self["schema"] = 2
+            self.save()
 
     def save(self):
         try:

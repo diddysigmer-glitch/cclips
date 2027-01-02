@@ -37,7 +37,7 @@ def venc_args(s: dict, fps: int, seg: int = 1) -> list:
     rate = ["-b:v", f"{kb}k", "-maxrate", f"{int(kb * 1.3)}k", "-bufsize", f"{kb * 2}k"]
     tag = ["-tag:v", "hvc1"] if hevc else []
     if e.endswith("_nvenc"):
-        return ["-c:v", e, "-preset", "p4"] + (["-rc", "vbr"] + rate if abr else ["-rc", "vbr", "-cq", q, "-b:v", "0"]) + ["-g", g] + tag
+        return ["-c:v", e, "-preset", "p3", "-tune", "ll", "-bf", "0"] + (["-rc", "vbr"] + rate if abr else ["-rc", "vbr", "-cq", q, "-b:v", "0"]) + ["-g", g] + tag
     if e.endswith("_amf"):
         return ["-c:v", e, "-quality", "speed"] + (["-rc", "vbr_peak"] + rate if abr else ["-rc", "cqp", "-qp_i", q, "-qp_p", q, "-qp_b", q]) + ["-g", g] + tag
     if e.endswith("_qsv"):
@@ -64,6 +64,9 @@ class ReplayBuffer:
         self._stop = threading.Event()
         self._hold = threading.Lock()
         self._log = None
+        self.t_start = 0.0
+        self._prog = (-1, -1, 0.0)    # (newest segment index, its size, when it last changed)
+        self.stall_after = float(os.environ.get("CCLIPS_STALL_S", "8"))
 
     @property
     def running(self) -> bool:
@@ -156,7 +159,7 @@ class ReplayBuffer:
         if labels:
             cmd += ["-c:a", "aac", "-b:a", f"{int(s['audio_kbps'])}k", "-ar", "48000"]
         cmd += ["-f", "segment", "-segment_time", str(self.SEG), "-segment_format", "mpegts",
-                "-segment_start_number", "0", str(self.dir / "seg_%06d.ts")]
+                "-segment_start_number", "0", "-max_muxing_queue_size", "4096", str(self.dir / "seg_%06d.ts")]
         return cmd, names
 
     # -- lifecycle ----------------------------------------------------------------
@@ -171,6 +174,8 @@ class ReplayBuffer:
         self.proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
                                      stderr=self._log, creationflags=NOWIN | core.prio_flags(prio))
         core.lower_priority(self.proc, prio)
+        self.t_start = time.time()
+        self._prog = (-1, -1, self.t_start)
         for f in self.feeders:
             f.serve()
         time.sleep(1.6)
@@ -292,7 +297,34 @@ class ReplayBuffer:
             self.proc = None
             tail = self.log_path.read_text(errors="replace")[-600:] if self.log_path.exists() else ""
             return f"Recorder stopped unexpectedly (exit {code}). {tail}"
-        return None
+        return self._stalled()
+
+    def _stalled(self) -> str | None:
+        """ffmpeg is alive but the capture froze (no new data in the newest segment): kill it so the app restarts it."""
+        if self.proc is None or self.proc.poll() is not None or self._stop.is_set():
+            return None
+        now = time.time()
+        try:
+            segs = sorted(self.dir.glob("seg_*.ts"))
+            cur = (_idx(segs[-1]), segs[-1].stat().st_size) if segs else (-1, -1)
+        except (OSError, ValueError):
+            return None
+        if cur != self._prog[:2]:
+            self._prog = (cur[0], cur[1], now)
+            return None
+        quiet = now - self._prog[2]
+        limit = self.stall_after + (10 if cur[0] < 0 else 0)   # the first frame may take a moment
+        if quiet < limit:
+            return None
+        p = self.proc
+        self.proc = None
+        try:
+            p.kill()
+            p.wait(3)
+        except Exception:
+            pass
+        self._stop_feeders()
+        return f"STALL: capture froze, no new video for {int(quiet)} s. Restarting the capture."
 
     # -- saving -------------------------------------------------------------------
     def _concat(self, segs: list, out_dir: str, kind: str, game: str = "") -> Path:
@@ -315,9 +347,29 @@ class ReplayBuffer:
             cmd += ["-movflags", "+faststart"]
         cmd += [str(out)]
         r = run(cmd)
-        if r.returncode or not out.exists() or out.stat().st_size < 1024:
-            raise RuntimeError("Saving failed: " + (r.stderr.strip()[-400:] or "unknown error"))
+        if not self._clip_ok(out, r):
+            # auto-fix: rebuild the clip from the segments, repairing timestamps and skipping a damaged newest one
+            try:
+                out.unlink()
+            except OSError:
+                pass
+            fix = list(cmd)
+            fix[fix.index("-i"):fix.index("-i")] = ["-fflags", "+genpts+discardcorrupt"]
+            if len(segs) > 1:
+                lst.write_text("".join("file '%s'\n" % str(f).replace("\\", "/").replace("'", "'\\''")
+                                       for f in segs[:-1]), "utf-8")
+            r = run(fix)
+            if not self._clip_ok(out, r):
+                raise RuntimeError("Saving failed: " + (r.stderr.strip()[-400:] or "unknown error"))
         return out
+
+    def _clip_ok(self, out: Path, r) -> bool:
+        if r.returncode or not out.exists() or out.stat().st_size < 1024:
+            return False
+        try:
+            return float(core.probe(self.tools, str(out)).get("duration") or 0) > 0.5
+        except Exception:
+            return False
 
     def save(self, game: str = "") -> Path:
         """Save the last `buffer_seconds` as a clip. `game` is the focused window title (for {game})."""
